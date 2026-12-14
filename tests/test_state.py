@@ -39,3 +39,13 @@ def test_unknown_keys_in_an_old_file_are_ignored(tmp_path):
     path = tmp_path / "state.json"
     path.write_text('{"owned": {"Mech": {}}, "something_old": 1}')
     assert State.load(path).owns("Mech")
+
+
+def test_a_damaged_file_is_moved_aside_and_play_starts_fresh(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text('{"owned": {"Mech"')  # cut off mid-write by hand
+    state = State.load(path)
+    assert state.owned == {} and not path.exists()
+    assert (tmp_path / "state.json.bad").read_text() == '{"owned": {"Mech"'
+    state.save()
+    assert State.load(path) == state

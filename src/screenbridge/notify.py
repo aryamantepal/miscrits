@@ -89,6 +89,6 @@ class Notifier:
         for kind, address in self.targets:
             try:
                 self.senders[kind](address, title, body)
-            except NotifyError as exc:
+            except Exception as exc:  # a message must never stop or crash the run
                 errors.append(f"{kind}: {exc}")
         return errors

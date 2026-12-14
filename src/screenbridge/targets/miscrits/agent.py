@@ -233,11 +233,11 @@ class Agent:
         """Save the state file and summary.json, so a crash loses at most one battle."""
         try:
             self.state.save()
-        except OSError as exc:
-            self.say(f"     could not save the state file: {exc}")
-        if self.config.run_dir:
-            self.config.run_dir.mkdir(parents=True, exist_ok=True)
-            (self.config.run_dir / "summary.json").write_text(json.dumps(self.summary(), indent=2) + "\n")
+            if self.config.run_dir:
+                self.config.run_dir.mkdir(parents=True, exist_ok=True)
+                (self.config.run_dir / "summary.json").write_text(json.dumps(self.summary(), indent=2) + "\n")
+        except OSError as exc:  # a full disk mustn't end a battle half-way
+            self.say(f"     could not save progress: {exc}")
 
     def finish(self) -> None:
         self.checkpoint()

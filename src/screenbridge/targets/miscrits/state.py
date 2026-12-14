@@ -14,6 +14,7 @@ Only what the screen showed goes in. Nothing here is read from the game's own fi
 import difflib
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,9 +40,16 @@ class State:
     def load(cls, path: Path | None) -> "State":
         if path is None or not path.exists():
             return cls(path=path)
-        data = json.loads(path.read_text())
-        known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__ and k != "path"}
-        return cls(**known, path=path)
+        try:
+            data = json.loads(path.read_text())
+            known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__ and k != "path"}
+            return cls(**known, path=path)
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            # A damaged file must not block every later run: keep it aside and start over.
+            aside = path.with_name(path.name + ".bad")
+            os.replace(path, aside)
+            print(f"screenbridge: {path} could not be read ({exc}); moved it to {aside}", file=sys.stderr)
+            return cls(path=path)
 
     def save(self) -> None:
         if self.path is None:

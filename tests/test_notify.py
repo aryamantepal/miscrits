@@ -17,10 +17,13 @@ def test_a_failed_send_is_reported_and_the_rest_still_go():
     def broken(address, title, body):
         raise NotifyError("Messages is not signed in")
 
-    notifier = Notifier(["imessage:+1555", "ntfy:topic"],
-                        senders={"imessage": broken, "ntfy": lambda *a: sent.append(a)})  # fmt: skip
+    def missing(address, title, body):
+        raise FileNotFoundError("osascript")
+
+    notifier = Notifier(["imessage:+1555", "mail:a@b.c", "ntfy:topic"],
+                        senders={"imessage": broken, "mail": missing, "ntfy": lambda *a: sent.append(a)})  # fmt: skip
     errors = notifier.send("Miscrits bot stopped", "done: 3 battles")
-    assert errors == ["imessage: Messages is not signed in"]
+    assert errors == ["imessage: Messages is not signed in", "mail: osascript"]
     assert sent == [("topic", "Miscrits bot stopped", "done: 3 battles")]
 
 
