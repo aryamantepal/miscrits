@@ -17,7 +17,15 @@ from ...errors import BridgeError
 from ...ocr import Line, blocks, recognize
 
 # "for 5", "for 18 ©", "Attempt for 10", and words that only appear on paid actions.
-PRICE = re.compile(r"\bfor\s*\d|\bbuy\b|purchase|\bunlock\b|\$\s*\d", re.IGNORECASE)
+PRICE = re.compile(r"\bfor\s*\d|\bbuy\b|purchase|\bunlock\b|\$\s*\d|platinum", re.IGNORECASE)
+
+# A paid Confirm dialog puts the price in its question ("Add 1 extra stat points to
+# Ancestrike for 1 Platinum?") and the Yes button 30+ px below it, outside BUTTON_MARGIN.
+# While any price is on screen, these buttons are refused wherever they are; and so is
+# anything under a priced question, except a way out.
+AGREE = re.compile(r"^(yes|confirm|accept|buy|purchase|ok)!?$", re.IGNORECASE)
+WAY_OUT = re.compile(r"^(no|cancel|close|x|back)$", re.IGNORECASE)
+DIALOG_PX = (120, 100)  # how far a dialog reaches beside and below its question
 
 # Zones as fractions of the window image (x0, y0, x1, y1), measured on the fullscreen
 # 1354x850 screenshot: the currency counters with their + (buy) buttons, the energy +
@@ -33,6 +41,12 @@ NO_CLICK_ZONES = {
 # button at about (583, 185), (728, 185) and (874, 185); OCR reads no text on a +.
 PANEL_ZONES = {
     "the Inventory's currency + buttons": ([r"^inventory$", r"^(relics|potions|packs|others)$"], (0.34, 0.19, 0.67, 0.25)),
+    # The Train panel's right column has icon-only buttons: gear (957, 190), star (957, 226)
+    # and a yellow up arrow (957, 264), which buys stat points for Platinum. The XP hexagon
+    # below them (957, 305) uses owned XP Tokens and stays allowed.
+    "the Train panel's icon buttons (the up arrow buys stat points)": (
+        [r"choose a miscrit", r"evolve\s*now"], (0.69, 0.2, 0.725, 0.338),
+    ),
 }
 
 BUTTON_MARGIN = (30, 12)  # how far a button reaches past its text, in screenshot px
@@ -57,10 +71,26 @@ def check(lines: list[Line], x: float, y: float, width: int, height: int) -> Non
                 f"Refused: ({x:.0f}, {y:.0f}) is in the no-click zone for {name}, "
                 "which can spend currency."
             )
-    for block in blocks(lines):
-        if PRICE.search(block.text) and block.contains(x, y, *BUTTON_MARGIN):
+    priced = [block for block in blocks(lines) if PRICE.search(block.text)]
+    for block in priced:
+        if block.contains(x, y, *BUTTON_MARGIN):
             raise BridgeError(
                 f"Refused: ({x:.0f}, {y:.0f}) is on {block.text!r}, which costs currency."
+            )
+    if not priced:
+        return
+    under = [ln for ln in lines if ln.contains(x, y, *BUTTON_MARGIN)]
+    if any(AGREE.match(ln.text.strip()) for ln in under):
+        raise BridgeError(
+            f"Refused: ({x:.0f}, {y:.0f}) agrees to something while {priced[0].text!r} shows a price."
+        )
+    if any(WAY_OUT.match(ln.text.strip()) for ln in under):
+        return
+    for block in priced:
+        dx, dy = DIALOG_PX
+        if "?" in block.text and block.x - dx <= x <= block.x + block.w + dx and 0 <= y - (block.y + block.h) <= dy:
+            raise BridgeError(
+                f"Refused: ({x:.0f}, {y:.0f}) is under the priced question {block.text!r}."
             )
 
 
