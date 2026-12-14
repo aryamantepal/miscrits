@@ -176,7 +176,9 @@ class Agent:
         }  # fmt: skip
 
     def _check_progress(self, screen: S.Screen) -> None:
-        if "action" not in self.entry:
+        # Only input counts: waiting through a long load or turn is progress-neutral,
+        # and MAX_IDLE and SEARCH_TIMEOUT_S already bound it.
+        if self.entry.get("action", "wait") == "wait":
             return
         key = f"{screen.state} {self.entry['action']} {self.entry.get('point')}"
         last, count = self.mem.repeat

@@ -155,3 +155,9 @@ def test_species_seen_in_the_train_panel_are_not_captured_again():
     agent.run()
     assert {"Afterburn", "Stalkra", "Aebex", "Terrapig"} <= agent.mem.owned
     assert bridge.clicks[-1] == center("battle_turn", "MGHTY BASH")  # attack, not capture
+
+
+def test_waiting_through_a_long_turn_is_not_a_stuck_loop():
+    agent, bridge = make_agent(["battle_wait"] * 10, model="none")
+    result = agent.run()
+    assert result["stopped"] == "reached --max-steps 10"
