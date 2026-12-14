@@ -83,7 +83,7 @@ uv run python scripts/mcp_call.py list # starts the server over stdio and lists 
 Every click and drag on the Miscrits window first goes through [`guard.py`](src/screenbridge/targets/miscrits/guard.py). That covers the MCP tools, the CLI and the agent. The guard reads the screen with Apple's on-device text recognition (Vision), and it refuses the click when:
 
 - the point is on a button that shows a price ("TRAIN for 5", "EVOLVE NOW for 18", "Attempt for 10", anything with "for <number>", "buy" or "purchase");
-- the point is on the currency **+** buttons or the shop (**Get Miscrits**);
+- the point is on the currency **+** buttons (top right, and across the top of the Inventory while it's open) or the shop (**Get Miscrits**);
 - the text near the point slid between two reads 0.15 s apart, as happens while a panel slides in, or the text under the point changed. Numbers that only count up in place, like a Level Up card's stats, don't count as movement.
 
 A refused click returns an error that starts with `Refused:`. The guard has no off switch. It doesn't cover keys, so an agent shouldn't press Return on a purchase dialog.

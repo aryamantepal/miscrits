@@ -16,6 +16,9 @@ def center(lines, text):
     ("train_free", (840, 180)),   # EVOLVE NOW for 18, next to the free button
     ("overworld", (1012, 50)),    # a currency + button
     ("overworld", (968, 780)),    # Get Miscrits (shop)
+    ("inventory_potions", (583, 185)),  # the Inventory's gold +
+    ("inventory_potions", (728, 185)),  # grey +
+    ("inventory_others", (874, 185)),   # green +
 ])  # fmt: skip
 def test_paid_buttons_and_shop_are_refused(name, point):
     lines, w, h = load_screen(name)
@@ -31,6 +34,8 @@ def test_free_buttons_are_allowed():
     check(battle, *center(battle, "Capture!"), w, h)
     world, w, h = load_screen("overworld")
     check(world, 570, 470, w, h)  # a stump
+    bag, w, h = load_screen("inventory_potions")
+    check(bag, *center(bag, "Others"), w, h)  # a tab, just under the currency row
 
 
 def test_a_paid_button_appearing_on_the_second_read_is_refused():

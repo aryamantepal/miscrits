@@ -27,14 +27,31 @@ NO_CLICK_ZONES = {
     "Get Miscrits (shop)": (0.67, 0.89, 0.76, 0.95),
 }
 
+# Zones that apply only while a panel is up, because elsewhere free buttons sit there
+# (TRAIN NOW is at about 694, 180). A panel is up when any of its patterns matches a line.
+# The Inventory shows the three currencies across its top, each with a green + (buy)
+# button at about (583, 185), (728, 185) and (874, 185); OCR reads no text on a +.
+PANEL_ZONES = {
+    "the Inventory's currency + buttons": ([r"^inventory$", r"^(relics|potions|packs|others)$"], (0.34, 0.19, 0.67, 0.25)),
+}
+
 BUTTON_MARGIN = (30, 12)  # how far a button reaches past its text, in screenshot px
 NEAR_PX = 90  # text this close to the point must not slide between the two reads
 MOVE_TOLERANCE_PX = 4
 SETTLE_S = 0.15
 
 
+def _zones(lines: list[Line]) -> dict[str, tuple[float, float, float, float]]:
+    texts = [ln.text.strip() for ln in lines]
+    zones = dict(NO_CLICK_ZONES)
+    for name, (patterns, zone) in PANEL_ZONES.items():
+        if any(re.search(p, t, re.IGNORECASE) for p in patterns for t in texts):
+            zones[name] = zone
+    return zones
+
+
 def check(lines: list[Line], x: float, y: float, width: int, height: int) -> None:
-    for name, (x0, y0, x1, y1) in NO_CLICK_ZONES.items():
+    for name, (x0, y0, x1, y1) in _zones(lines).items():
         if x0 * width <= x <= x1 * width and y0 * height <= y <= y1 * height:
             raise BridgeError(
                 f"Refused: ({x:.0f}, {y:.0f}) is in the no-click zone for {name}, "
