@@ -1,0 +1,108 @@
+"""GAME-SPECIFIC: what the agent remembers between runs, in one JSON file.
+
+    ~/.screenbridge/miscrits.json   (screenbridge play --state PATH to move it, or none)
+
+- owned: every miscrit seen in the player's collection or captured, with its level and
+  whether it was on the team when last seen. The agent doesn't capture these again, and
+  captures nothing until collection_read says a scan reached the end of the list.
+- damage: what each ability did to each enemy species, the last DAMAGE_KEEP hits.
+- quests: daily quests the game reported as completed.
+- totals: runs, battles, wins, captures and trainings over all runs.
+
+Only what the screen showed goes in. Nothing here is read from the game's own files.
+"""
+
+import difflib
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+DEFAULT_PATH = Path.home() / ".screenbridge" / "miscrits.json"
+DAMAGE_KEEP = 10
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+@dataclass
+class State:
+    owned: dict[str, dict] = field(default_factory=dict)
+    captured: list[dict] = field(default_factory=list)
+    damage: dict[str, dict[str, list[int]]] = field(default_factory=dict)
+    quests: list[dict] = field(default_factory=list)
+    totals: dict[str, int] = field(default_factory=dict)
+    collection_read: str | None = None  # when a scan last reached the end of the list
+    path: Path | None = field(default=None, repr=False, compare=False)
+
+    @classmethod
+    def load(cls, path: Path | None) -> "State":
+        if path is None or not path.exists():
+            return cls(path=path)
+        try:
+            data = json.loads(path.read_text())
+            known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__ and k != "path"}
+            return cls(**known, path=path)
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            # A damaged file must not block every later run: keep it aside and start over.
+            aside = path.with_name(path.name + ".bad")
+            os.replace(path, aside)
+            print(f"screenbridge: {path} could not be read ({exc}); moved it to {aside}", file=sys.stderr)
+            return cls(path=path)
+
+    def save(self) -> None:
+        if self.path is None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        data = {k: v for k, v in asdict(self).items() if k != "path"}
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+        os.replace(tmp, self.path)  # a crash mid-write never leaves half a file
+
+    # -- collection ---------------------------------------------------------------------
+
+    def owns(self, name: str | None) -> bool:
+        """Close spellings count: the OCR reads "Dark Subterhuge" as "Dark Subterhud" at times."""
+        if not name:
+            return False
+        names = [n.lower() for n in self.owned]
+        return bool(difflib.get_close_matches(name.lower(), names, n=1, cutoff=0.88))
+
+    def level(self, name: str) -> int | None:
+        return self.owned.get(name, {}).get("level")
+
+    def saw(self, name: str, level: int | None = None, team: bool | None = None) -> None:
+        entry = self.owned.setdefault(name, {})
+        entry["seen"] = _now()
+        if level is not None:
+            entry["level"] = level
+        if team is not None:
+            entry["team"] = team
+
+    def add_capture(self, name: str, rating: str | None) -> None:
+        self.captured.append({"name": name, "rating": rating, "time": _now()})
+        self.saw(name, level=1, team=None)
+
+    # -- battle -------------------------------------------------------------------------
+
+    def hit(self, enemy: str, ability: str, damage: int) -> None:
+        hits = self.damage.setdefault(enemy, {}).setdefault(ability, [])
+        hits.append(damage)
+        del hits[:-DAMAGE_KEEP]
+
+    def average(self, ability: str, enemy: str | None = None) -> float | None:
+        """Mean damage of ability against enemy, or against every enemy when enemy is None."""
+        tables = [self.damage.get(enemy, {})] if enemy else list(self.damage.values())
+        hits = [d for table in tables for d in table.get(ability, [])]
+        return round(sum(hits) / len(hits), 1) if hits else None
+
+    # -- the rest -----------------------------------------------------------------------
+
+    def quest_done(self, text: str) -> None:
+        self.quests.append({"quest": text, "time": _now()})
+
+    def count(self, key: str, n: int = 1) -> None:
+        self.totals[key] = self.totals.get(key, 0) + n

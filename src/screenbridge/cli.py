@@ -4,8 +4,10 @@
     screenbridge screenshot --out shot.png
     screenbridge click 320 240
     screenbridge key escape
+    screenbridge scroll 450 400 3  # 3 wheel notches down over x,y (negative: up)
     screenbridge serve            # run the MCP server on stdio
     screenbridge play --battles 3 # let the local agent play (Miscrits, Ollama)
+    screenbridge notify imessage:+15551234567   # send a test message
 """
 
 import argparse
@@ -19,6 +21,7 @@ import AppKit
 from . import permissions
 from .bridge import Bridge
 from .errors import BridgeError
+from .notify import Notifier
 from .targets import default_window_name, guard_for, miscrits
 
 
@@ -70,6 +73,11 @@ def build_parser() -> argparse.ArgumentParser:
     move.add_argument("x", type=float)
     move.add_argument("y", type=float)
 
+    scroll = sub.add_parser("scroll", help="turn the wheel over x,y: positive scrolls down")
+    scroll.add_argument("x", type=float)
+    scroll.add_argument("y", type=float)
+    scroll.add_argument("notches", type=int)
+
     drag = sub.add_parser("drag", help="drag from x1,y1 to x2,y2 in screenshot pixels")
     for name in ("x1", "y1", "x2", "y2"):
         drag.add_argument(name, type=float)
@@ -79,17 +87,55 @@ def build_parser() -> argparse.ArgumentParser:
     play = sub.add_parser("play", help="let the local agent play Miscrits (Ollama)")
     play.add_argument("--model", default="qwen3:8b", help="Ollama model, or 'none' for rules only")
     play.add_argument("--vision", action="store_true", help="also send the screenshot to the model")
-    play.add_argument("--battles", type=int, default=3, help="stop after this many battles")
-    play.add_argument("--max-steps", type=int, default=400)
+    play.add_argument("--battles", type=int, default=3, help="stop after this many battles (0: no limit)")
+    play.add_argument("--minutes", type=float, help="stop after this long, back on the world map")
+    play.add_argument("--max-steps", type=int, help="hard step limit (default: 60 per battle)")
     play.add_argument("--capture-at", type=int, default=80, help="minimum capture chance, percent")
     play.add_argument("--no-capture", action="store_true", help="never use the free capture")
+    play.add_argument("--no-scan", action="store_true", help="don't read the whole collection first")
+    play.add_argument("--no-claim", action="store_true", help="don't claim finished story chapters")
+    play.add_argument(
+        "--rotate", action="store_true",
+        help="keep team slots 2-4 filled with your lowest-level miscrits, so all of them level up",
+    )  # fmt: skip
     play.add_argument("--dry-run", action="store_true", help="read and decide, but send no input")
     play.add_argument("--run-dir", type=Path, help="log folder (default runs/<UTC time>-agent)")
+    play.add_argument(
+        "--state", default=None,
+        help="what to remember between runs (default ~/.screenbridge/miscrits.json; 'none' to forget)",
+    )  # fmt: skip
+    play.add_argument(
+        "--notify", action="append", default=[], metavar="TARGET",
+        help="send progress to imessage:<phone or Apple ID>, mail:<address> or ntfy:<topic>; repeatable",
+    )  # fmt: skip
+    play.add_argument("--notify-every", type=int, default=5, help="battles between progress messages")
+
+    note = sub.add_parser("notify", help="send a test message to --notify targets")
+    note.add_argument("targets", nargs="+", metavar="TARGET")
+    note.add_argument("--message", default="Test from screenbridge: notifications work.")
+    note.add_argument("--image", type=Path, help="a picture to send too (iMessage and ntfy)")
 
     key = sub.add_parser("key", help="press keys in order, e.g. escape or shift+tab")
     key.add_argument("keys", nargs="+")
     key.add_argument("--interval-ms", type=int, default=80)
+
+    for command in (click, move, scroll, drag, key):
+        command.add_argument("--record", type=Path, metavar="DIR",
+                             help="log this action like an agent step (Miscrits only; docs/dataset.md)")  # fmt: skip
+        command.add_argument("--why", default="", help="with --record: why you did it")
     return parser
+
+
+def _act(bridge: Bridge, args: argparse.Namespace, entry: dict, act) -> dict:
+    """Runs the action, logging it under --record when given."""
+    if not args.record:
+        return act()
+    from .targets.miscrits import WINDOW_NAME
+    from .targets.miscrits.runlog import recorded
+
+    if args.window.lower() != WINDOW_NAME.lower():
+        raise BridgeError(f"--record only knows {WINDOW_NAME}'s screens, not {args.window!r}")
+    return recorded(bridge, args.record, {**entry, "why": args.why}, act)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -109,26 +155,41 @@ def main(argv: list[str] | None = None) -> int:
                 args.out.write_bytes(shot.png)
                 _print({"saved": str(args.out), **shot.metadata()})
             case "click":
-                _print(bridge.click(args.x, args.y, args.button, args.count))
+                entry = {"action": "click", "point": [round(args.x), round(args.y)]}
+                _print(_act(bridge, args, entry, lambda: bridge.click(args.x, args.y, args.button, args.count)))
             case "move":
-                _print(bridge.move(args.x, args.y))
+                entry = {"action": "move", "point": [round(args.x), round(args.y)]}
+                _print(_act(bridge, args, entry, lambda: bridge.move(args.x, args.y)))
+            case "scroll":
+                entry = {"action": f"scroll {args.notches}", "point": [round(args.x), round(args.y)]}
+                _print(_act(bridge, args, entry, lambda: bridge.scroll(args.x, args.y, args.notches)))
             case "drag":
-                _print(
-                    bridge.drag(args.x1, args.y1, args.x2, args.y2, args.button, args.duration_ms)
-                )
+                entry = {"action": f"drag {args.duration_ms} ms", "point": [round(args.x1), round(args.y1)],
+                         "to": [round(args.x2), round(args.y2)]}  # fmt: skip
+                act = lambda: bridge.drag(args.x1, args.y1, args.x2, args.y2, args.button, args.duration_ms)  # noqa: E731
+                _print(_act(bridge, args, entry, act))
             case "key":
-                _print(bridge.key(args.keys, args.interval_ms))
+                entry = {"action": "key " + " ".join(args.keys)}
+                _print(_act(bridge, args, entry, lambda: bridge.key(args.keys, args.interval_ms)))
+            case "notify":
+                errors = Notifier(args.targets).send("screenbridge", args.message, args.image)
+                for error in errors:
+                    print(f"error: {error}", file=sys.stderr)
+                return 1 if errors else 0
             case "play":
                 from .targets.miscrits import WINDOW_NAME
                 from .targets.miscrits.agent import Config, default_run_dir, play
+                from .targets.miscrits.state import DEFAULT_PATH
 
                 if args.window.lower() != WINDOW_NAME.lower():
                     raise BridgeError(f"play only knows {WINDOW_NAME}, not {args.window!r}")
+                state = None if args.state == "none" else Path(args.state).expanduser() if args.state else DEFAULT_PATH
                 config = Config(
-                    model=args.model, vision=args.vision, battles=args.battles,
-                    max_steps=args.max_steps, capture=not args.no_capture,
-                    capture_at=args.capture_at, dry_run=args.dry_run,
+                    model=args.model, vision=args.vision, battles=args.battles, minutes=args.minutes,
+                    max_steps=args.max_steps, capture=not args.no_capture, capture_at=args.capture_at,
+                    scan=not args.no_scan, rotate=args.rotate, claim=not args.no_claim, dry_run=args.dry_run,
                     run_dir=args.run_dir or default_run_dir(),
+                    state_path=state, notify=args.notify, notify_every=args.notify_every,
                 )  # fmt: skip
                 _print(play(bridge, config))
     except BridgeError as exc:

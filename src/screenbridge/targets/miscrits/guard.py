@@ -28,7 +28,7 @@ NO_CLICK_ZONES = {
 }
 
 BUTTON_MARGIN = (30, 12)  # how far a button reaches past its text, in screenshot px
-NEAR_PX = 90  # text this close to the point must hold still between the two reads
+NEAR_PX = 90  # text this close to the point must not slide between the two reads
 MOVE_TOLERANCE_PX = 4
 SETTLE_S = 0.15
 
@@ -51,20 +51,26 @@ def _near(lines: list[Line], x: float, y: float) -> list[Line]:
     return [ln for ln in lines if abs(ln.center[0] - x) <= NEAR_PX and abs(ln.center[1] - y) <= NEAR_PX]
 
 
-def _same(a: list[Line], b: list[Line]) -> bool:
-    if len(a) != len(b):
-        return False
-    left = list(b)
-    for line in a:
-        match = next(
-            (o for o in left if o.text == line.text
-             and abs(o.x - line.x) <= MOVE_TOLERANCE_PX and abs(o.y - line.y) <= MOVE_TOLERANCE_PX),
-            None,
-        )  # fmt: skip
-        if match is None:
-            return False
-        left.remove(match)
-    return True
+def _at(line: Line, lines: list[Line]) -> bool:
+    """Is the same text in the same place in the other read?"""
+    return any(
+        o.text == line.text and abs(o.x - line.x) <= MOVE_TOLERANCE_PX and abs(o.y - line.y) <= MOVE_TOLERANCE_PX
+        for o in lines
+    )
+
+
+def _moving(a: list[Line], b: list[Line], x: float, y: float) -> bool:
+    """Is the screen near x,y sliding between the two reads? It is if text near the point
+    shows up somewhere else, or if the text under the point itself changed, came or went.
+    Text that only changes in place, like a Level Up card's stats counting up, or that fades
+    in beside the button, doesn't count: those cards kept a free Continue refused for 13 s."""
+    near_a, near_b = _near(a, x, y), _near(b, x, y)
+    for line in near_a:
+        if _at(line, near_b):
+            continue
+        if any(o.text == line.text for o in near_b) or line.contains(x, y, *BUTTON_MARGIN):
+            return True
+    return any(line.contains(x, y, *BUTTON_MARGIN) and not _at(line, near_a) for line in near_b)
 
 
 class PaidButtonGuard:
@@ -84,7 +90,7 @@ class PaidButtonGuard:
         second = shoot()
         again = self.read(second.png)
         check(again, x, y, second.width, second.height)
-        if not _same(_near(lines, x, y), _near(again, x, y)):
+        if _moving(lines, again, x, y):
             raise BridgeError(
                 f"Refused: the screen around ({x:.0f}, {y:.0f}) is still moving. "
                 "Take a new screenshot once it settles and try again."

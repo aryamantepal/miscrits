@@ -5,9 +5,9 @@ description: Play Miscrits (the macOS Steam game) through the miscrits MCP serve
 
 # Playing Miscrits through the MCP
 
-The `miscrits` MCP server (this repo, `screenbridge serve`) gives you `screenshot`, `click`, `move`, `key` and `drag` on the game window. Coordinates are pixels in the latest screenshot; the fullscreen capture is 1354x850. The positions below are from that size, and they are hints. Always read the current screenshot before you click.
+The `miscrits` MCP server (this repo, `screenbridge serve`) gives you `screenshot`, `click`, `move`, `key`, `scroll` and `drag` on the game window. Coordinates are pixels in the latest screenshot; the fullscreen capture is 1354x850. The positions below are from that size, and they are hints. Always read the current screenshot before you click.
 
-To grind for a long time without spending Claude turns on every step, suggest the local agent instead: `uv run screenbridge play --battles N` (see the README).
+To grind for a long time without spending Claude turns on every step, suggest the local agent instead: `uv run screenbridge play --battles 0 --minutes 120 --notify imessage:<their number>` (see the README). It remembers the collection and what each ability did between runs.
 
 ## Rules
 
@@ -32,5 +32,13 @@ To grind for a long time without spending Claude turns on every step, suggest th
    - Close the panel with the X at about (997, 152).
 
    A row that isn't ready shows **TRAIN for N** in the same spot, and that one costs currency.
+
+6. **Team rotation:** every team member gets the same XP, but only slot 1 fights, so keep your strongest miscrit in slot 1 and your lowest-level ones in slots 2-4.
+   - Open **My Miscrits** (top bar) and wait about a second for it to stop sliding.
+   - **Drag** a bench card onto a team portrait with `duration_ms=1500`. Shorter drags do nothing.
+   - Click **Save**.
+   - Low-level team members become READY TO TRAIN almost every battle.
+
+7. **Quests:** a red dot on **Questboard** means a finished story chapter: open it and press **Claim**, then **Continue**. "Quest Completed" popups queue up; press **Okay** on each, and don't click again after the last one, because that click walks the player. **Daily Quests** (the scroll above Questboard) lists today's tasks. Never press **Get More Relics / Relic Shop**, and don't equip a relic into a slot that already holds one: the game destroys the old relic.
 
 The full controls reference, with evidence, is in `docs/controls.md`.

@@ -8,12 +8,16 @@ from screenbridge.errors import BridgeError
 from screenbridge.ocr import Line
 from screenbridge.ollama import OllamaError
 from screenbridge.targets.miscrits import screen as S
-from screenbridge.targets.miscrits.agent import Agent, Config, RunLog
+from screenbridge.targets.miscrits.agent import Agent, Config
+from screenbridge.targets.miscrits.runlog import RunLog
+from screenbridge.targets.miscrits.state import State
 
 
 class FakeBridge:
     def __init__(self, refuse: bool = False):
         self.clicks: list[tuple[float, float]] = []
+        self.scrolls: list[int] = []
+        self.drags: list = []
         self.refuse = refuse
 
     def screenshot(self):
@@ -30,18 +34,30 @@ class FakeBridge:
     def key(self, keys, interval_ms=80):
         pass
 
+    def scroll(self, x, y, notches):
+        self.scrolls.append(notches)
 
-def make_agent(screen_names, ask=None, refuse=False, **config):
-    queue = [load_screen(n)[0] for n in screen_names]
+    def drag(self, x1, y1, x2, y2, button="left", duration_ms=300):
+        self.drags.append(((round(x1), round(y1)), (round(x2), round(y2)), duration_ms))
+
+
+def make_agent(screens, ask=None, refuse=False, state=None, clock=None, notify=None, **config):
+    """screens: fixture names, or lists of Lines for made-up screens."""
+    queue = [load_screen(n)[0] if isinstance(n, str) else n for n in screens]
+    config.setdefault("max_steps", len(queue))
+    config.setdefault("scan", False)
+    config.setdefault("claim", False)
     bridge = FakeBridge(refuse)
     agent = Agent(
         bridge,
-        Config(max_steps=len(queue), **config),
+        Config(**config),
         read=lambda png: queue.pop(0),
         ask=ask or (lambda *a, **k: pytest.fail("the model should not be asked")),
         sleep=lambda s: None,
-        clock=lambda: 100.0,
+        clock=clock or (lambda: 100.0),
         say=lambda s: None,
+        state=state if state is not None else State(collection_read="2026-12-14T15:00:00+00:00"),
+        notify=notify,
     )
     return agent, bridge
 
@@ -107,9 +123,10 @@ def test_a_win_counts_and_leads_to_the_train_panel():
 
 
 def test_the_agent_stops_after_its_battles():
-    agent, bridge = make_agent(["overworld"], model="none", battles=0)
+    agent, bridge = make_agent(["overworld"], model="none", battles=2)
+    agent.mem.battles = 2
     result = agent.run()
-    assert result["stopped"] == "done: 0 battles" and bridge.clicks == []
+    assert result["stopped"] == "done: 2 battles" and bridge.clicks == []
 
 
 def test_a_refused_click_is_logged_and_play_goes_on(tmp_path):
@@ -117,7 +134,7 @@ def test_a_refused_click_is_logged_and_play_goes_on(tmp_path):
     result = agent.run()
     steps = [json.loads(line) for line in (tmp_path / "steps.jsonl").read_text().splitlines()]
     assert steps[0]["refused"] == "Refused: test"
-    assert result["stopped"] == "reached --max-steps 2"
+    assert result["stopped"] == "reached the step limit (2)"
 
 
 def test_dry_run_sends_no_input():
@@ -142,7 +159,9 @@ def test_run_log_hides_the_player_name(tmp_path):
     lines = [Line("You Win!", 398, 194, 86, 18), Line("Summary:", 630, 230, 94, 18),
              Line("someplayer", 480, 272, 60, 16), Line("Continue", 646, 638, 64, 16)]  # fmt: skip
     shot = blank_capture()
-    RunLog(tmp_path).write(1, shot, S.classify(lines, 1354, 850), {"action": "click Continue"})
+    log = RunLog(tmp_path)
+    log.write(1, shot, S.classify(lines, 1354, 850), {"action": "click Continue"})
+    log.close()
     record = json.loads((tmp_path / "steps.jsonl").read_text())
     assert "someplayer" not in json.dumps(record)
     with Image.open(tmp_path / "0001.jpg") as im:
@@ -150,14 +169,286 @@ def test_run_log_hides_the_player_name(tmp_path):
 
 
 def test_species_seen_in_the_train_panel_are_not_captured_again():
-    agent, bridge = make_agent(["train_select", "battle_turn"], model="none")
-    agent.mem.owned.add("Mech")
+    state = State(collection_read="earlier")
+    state.saw("Mech")
+    agent, bridge = make_agent(["train_select", "battle_turn"], model="none", state=state)
     agent.run()
-    assert {"Afterburn", "Stalkra", "Aebex", "Terrapig"} <= agent.mem.owned
+    assert {"Afterburn", "Stalkra", "Aebex", "Terrapig"} <= set(state.owned)
+    assert state.owned["Afterburn"] == {"seen": state.owned["Afterburn"]["seen"], "level": 31, "team": True}
+    assert state.owned["Terrapig"]["team"] is False
     assert bridge.clicks[-1] == center("battle_turn", "MGHTY BASH")  # attack, not capture
+
+
+def test_a_capture_is_remembered_by_the_next_run(tmp_path):
+    path = tmp_path / "state.json"
+    first, _ = make_agent(["captured"], model="none", state=State.load(path))
+    first.run()
+    assert State.load(path).captured[0]["name"] == "Mech"
+    state = State.load(path)
+    state.collection_read = "earlier"  # so only ownership can stop the capture
+    second, bridge = make_agent(["battle_turn"], model="none", state=state)
+    second.run()
+    assert bridge.clicks == [center("battle_turn", "MGHTY BASH")]
+
+
+def test_damage_carries_over_and_drives_the_rules():
+    state = State()
+    state.hit("Mech", "BRIMSTONE", 9)
+    state.hit("Mech", "MGHTY BASH", 63)
+    agent, bridge = make_agent(["battle_turn"], model="none", state=state, capture=False)
+    agent.run()
+    assert bridge.clicks == [center("battle_turn", "MGHTY BASH")]
+
+
+TEAM = ["Afterburn", "Ancestrike", "Stalkra", "Aebex"]
+DOWN = (round(S.LIST_DOWN[0] * 1354), round(S.LIST_DOWN[1] * 850))
+UP = (round(S.LIST_UP[0] * 1354), round(S.LIST_UP[1] * 850))
+
+
+def panel(*bench, ready=(), fillers=0):
+    """A made-up Train panel: the team, then bench rows 47 px apart, then filler rows."""
+    lines = [Line("Choose a Miscrit to Train", 344, 168, 170, 18)]
+    lines += [Line(name, 404, 196 + 47 * i, 8 * len(name), 12) for i, name in enumerate(TEAM)]
+    for i, name in enumerate(list(bench) + [None] * fillers):
+        y = 404 + 47 * i
+        if name is None:
+            lines.append(Line("Capture more Miscrits!", 360, y, 150, 14))
+            continue
+        lines.append(Line(name, 404, y, 8 * len(name), 12))
+        if name in ready:
+            lines.append(Line("READY TO TRAIN", 430, y + 22, 92, 12))
+    return lines
+
+
+def test_the_collection_scan_pages_to_the_end_and_back():
+    page1 = panel("Dark Flamaroo", "Flintback", "Huffenpuff", "Hydroseal", "Prawnja", "Nero", ready={"Nero"})
+    page2 = panel("Nessy", "Rexie", fillers=4)
+    state = State()
+    agent, bridge = make_agent(["train_select", page1, page2], model="none", state=state, scan=True, max_steps=1)
+    agent.run()
+    assert bridge.clicks == [DOWN, DOWN, UP, UP]
+    assert {"Afterburn", "Blighted Dandylion", "Nero", "Rexie"} <= set(state.owned)
+    assert state.owned["Afterburn"]["team"] and not state.owned["Nero"]["team"]
+    assert agent.entry["scan"] == {"names": 18, "pages": 2, "ready": ["Aebex", "Nero"]}
+    assert agent.mem.sweep and state.collection_read is not None
+
+
+def test_a_page_that_repeats_ends_the_scan():
+    same = panel("Nessy", "Rexie", "Mech", "Vexie", "Whik", "Flue")
+    agent, bridge = make_agent([same, same, same], model="none", scan=True, max_steps=1)
+    agent.run()
+    assert bridge.clicks == [DOWN, UP]
+    assert agent.entry["scan"]["pages"] == 1 and not agent.mem.sweep
+
+
+def test_the_sweep_trains_ready_bench_rows_page_by_page():
+    first = panel("Dark Subterhuge", "Terrapig", "Queenie", "Wriggledon", "Dandylion", "Flintback")
+    second = panel("Prawnja", "Nero", "Defilio", ready={"Nero"}, fillers=3)
+    trained = panel("Nero", "Prawnja", "Defilio", fillers=3)  # trained: it moved, no longer READY
+    agent, bridge = make_agent([first, second, trained], model="none")
+    agent.mem.scanned, agent.mem.sweep = True, True
+    agent.run()
+    nero = next(ln for ln in second if ln.text == "Nero")
+    close = tuple(round(v) for v in (S.TRAIN_PANEL_CLOSE[0] * 1354, S.TRAIN_PANEL_CLOSE[1] * 850))
+    assert bridge.clicks == [DOWN, (round(nero.center[0]), round(nero.y + 1)), close]  # the name's top edge
+    assert not agent.mem.sweep and agent.mem.page == 0
+
+
+def test_a_time_limit_stops_on_the_overworld():
+    times = iter([0.0])
+    agent, bridge = make_agent(["overworld"], model="none", battles=0, minutes=1,
+                               clock=lambda: next(times, 61.0))  # fmt: skip
+    result = agent.run()
+    assert result["stopped"] == "done: 1 minutes" and bridge.clicks == []
+
+
+def test_an_unfamiliar_popup_with_one_plain_button_is_dismissed():
+    popup = [Line("Something new happened", 500, 300, 200, 20), Line("Here is a reward", 500, 340, 200, 20),
+             Line("Well done", 500, 380, 100, 20), Line("Continue", 640, 500, 80, 20)]  # fmt: skip
+    agent, bridge = make_agent([popup] * 3, model="none")
+    agent.run()
+    assert bridge.clicks == [(680, 510)]
+
+
+def test_an_unfamiliar_popup_with_two_buttons_is_left_alone():
+    popup = [Line("Something new happened", 500, 300, 200, 20), Line("Okay", 500, 500, 80, 20),
+             Line("Well done", 500, 380, 100, 20), Line("Close", 640, 500, 80, 20)]  # fmt: skip
+    agent, bridge = make_agent([popup] * 4, model="none")
+    agent.run()
+    assert bridge.clicks == []
+
+
+def test_levels_are_kept_only_when_the_reading_is_sure():
+    state = State()
+    state.saw("Stalkra", level=1)  # the fixture says "Stalkra is now level 2", without the "!"
+    agent, _ = make_agent(["level_up"], model="none", state=state)
+    agent.run()
+    assert state.level("Stalkra") == 2 and agent.mem.levels == ["Stalkra 2"]
+    state.saw("Stalkra", level=40)  # 2 can't follow 40: a misread
+    agent, _ = make_agent(["level_up"], model="none", state=state)
+    agent.run()
+    assert state.level("Stalkra") == 40
+
+
+def test_notifications_on_start_capture_battles_and_stop(tmp_path):
+    sent = []
+    agent, _ = make_agent(["battle_turn", "captured", "win", "quest"], model="none", notify_every=1,
+                          run_dir=tmp_path, notify=lambda title, body, image: sent.append((title, image)) or [])  # fmt: skip
+    agent.run()
+    assert [title for title, _ in sent] == ["Miscrits bot started", "New miscrit: Mech (rating A)",
+                                            "Miscrits bot: 1 battles", "Daily quest done", "Miscrits bot stopped"]  # fmt: skip
+    picture = sent[1][1]
+    assert picture == tmp_path / "captured-01-Mech.jpg" and picture.exists()
+    assert [image for _, image in sent if image] == [picture]
+
+
+def test_the_summary_is_saved_after_each_battle(tmp_path):
+    agent, _ = make_agent(["battle_wait", "win"], model="none", run_dir=tmp_path, battles=0, max_steps=None)
+    agent.config.max_steps = 2
+    agent.run()
+    assert json.loads((tmp_path / "summary.json").read_text())["battles"] == 1
 
 
 def test_waiting_through_a_long_turn_is_not_a_stuck_loop():
     agent, bridge = make_agent(["battle_wait"] * 10, model="none")
     result = agent.run()
-    assert result["stopped"] == "reached --max-steps 10"
+    assert result["stopped"] == "reached the step limit (10)"
+
+
+def test_nothing_is_captured_before_the_whole_collection_is_read():
+    # The first live run read one page, missed two Mechs further down, and caught a third.
+    agent, bridge = make_agent(["battle_turn"], model="none", state=State())
+    agent.run()
+    assert bridge.clicks == [center("battle_turn", "MGHTY BASH")]
+
+
+def test_a_scan_cut_short_does_not_count_as_read():
+    state = State()
+    agent, _ = make_agent(["train_select", load_screen("battle_wait")[0]], model="none", state=state, scan=True,
+                          max_steps=1)  # fmt: skip
+    agent.run()
+    assert state.collection_read is None
+
+
+def test_hp_with_a_stray_dot_still_records_damage():
+    # runs/2026-12-14T1549Z-agent: Mech's HP read "21/92.", and both hits went unrecorded.
+    lines = [ln for ln in load_screen("battle_turn")[0] if not ("/" in ln.text and ln.x > 800)]
+    turn = [*lines, Line("21/92.", 1180, 40, 50, 12)]
+    agent, _ = make_agent([turn], model="none", capture=False)
+    agent.mem.in_battle = True
+    agent.mem.last_move = {"enemy": "Mech", "ability": "MGHTY BASH", "hp_before": (92, 92)}
+    agent.run()
+    assert agent.mem.damage[0] == {"enemy": "Mech", "ability": "MGHTY BASH", "damage": 71}
+
+
+def team_screen():
+    """The last bench page, with page 1's team strip, whose levels all read."""
+    first, last = load_screen("team_p1")[0], load_screen("team_last")[0]
+    return [ln for ln in first if ln.y < 420] + [ln for ln in last if ln.y >= 420]
+
+
+def test_rotation_pages_to_the_lowest_and_swaps_one_then_saves():
+    from screenbridge.targets.miscrits import team as T
+    agent, bridge = make_agent(["overworld", "team_sliding", "team_p1", team_screen(), "team_drop", "team_p1"],
+                               model="none", rotate=True)  # fmt: skip
+    agent.run()
+    point = lambda f: (round(f[0] * 1354), round(f[1] * 850))  # noqa: E731
+    save = center("team_p1", "Save")
+    assert bridge.clicks == [point(T.OPEN), point(T.BENCH_NEXT), save]
+    assert bridge.drags == [((428, 623), point(T.TEAM_DROP[1]), 1500)]
+    assert agent.mem.swaps == ["Stalkra (level 1) in for Prawnja (level 6)"]
+    assert not agent.mem.rotate_check
+
+
+def test_rotation_closes_the_panel_when_no_swap_helps():
+    from screenbridge.targets.miscrits import team as T
+    agent, bridge = make_agent(["team_last", "team_last"], model="none", rotate=True)
+    agent.run()
+    assert bridge.clicks == [(round(T.CLOSE[0] * 1354), round(T.CLOSE[1] * 850))] and bridge.drags == []
+
+
+def test_a_finished_chapter_is_claimed_and_an_open_one_closed():
+    sent = []
+    agent, bridge = make_agent(["overworld", "questboard_claim", "questboard_open"], model="none", claim=True,
+                               notify=lambda title, body, image: sent.append((title, body)) or [])  # fmt: skip
+    agent.run()
+    point = lambda f: (round(f[0] * 1354), round(f[1] * 850))  # noqa: E731
+    assert bridge.clicks == [point(S.QUESTBOARD), center("questboard_claim", "Claim"), point(S.QUESTBOARD_CLOSE)]
+    assert agent.mem.claimed == ["A New Beginning"] and not agent.mem.quest_check
+    assert ("Story chapter reward claimed", "A New Beginning") in sent
+
+
+def test_no_rotation_or_questboard_after_the_last_battle():
+    agent, bridge = make_agent(["overworld"], model="none", rotate=True, claim=True, battles=3)
+    agent.mem.battles = 3
+    result = agent.run()
+    assert result["stopped"] == "done: 3 battles" and bridge.clicks == []
+
+
+def test_each_step_says_what_screen_it_led_to(tmp_path):
+    agent, _ = make_agent(["quest", "battle_wait"], model="none", run_dir=tmp_path)
+    agent.run()
+    steps = [json.loads(line) for line in (tmp_path / "steps.jsonl").read_text().splitlines()]
+    assert [(s["state"], s["next_state"]) for s in steps] == [("quest", "battle"), ("battle", None)]
+    assert steps[0]["actor"] == "agent" and steps[0]["frame"] == "0001.jpg"
+    assert steps[0]["frame_scale"] == 0.5 and steps[0]["screen"] == [1354, 850]
+
+
+def test_lines_matching_the_local_redact_pattern_are_hidden(tmp_path, monkeypatch):
+    monkeypatch.setenv("SCREENBRIDGE_REDACT", "someplayer")
+    lines = [Line("Questboard", 30, 400, 80, 16), Line("someplayer123", 600, 20, 90, 16)]
+    log = RunLog(tmp_path)
+    log.write(1, blank_capture(), S.classify(lines, 1354, 850), {})
+    log.close()
+    assert "someplayer" not in (tmp_path / "steps.jsonl").read_text()
+
+
+def test_a_recorded_hand_click_logs_the_screen_before_and_after(tmp_path, monkeypatch):
+    from screenbridge.targets.miscrits import runlog
+
+    screens = iter([["quest"], ["battle_wait"]])
+    monkeypatch.setattr(runlog, "AFTER_S", 0)
+    monkeypatch.setattr(runlog, "recognize", lambda png: load_screen(next(screens)[0])[0])
+
+    class Bridge:
+        def screenshot(self):
+            return blank_capture()
+
+    result = runlog.recorded(Bridge(), tmp_path, {"action": "click", "point": [676, 517], "why": "Okay"},
+                             lambda: {"clicked": True})  # fmt: skip
+    record = json.loads((tmp_path / "steps.jsonl").read_text())
+    assert result["next_state"] == "battle" and record["actor"] == "cli"
+    assert (record["state"], record["next_state"], record["why"]) == ("quest", "battle", "Okay")
+
+
+def test_a_ready_row_is_clicked_clear_of_the_flickering_xp_label():
+    from screenbridge.targets.miscrits.agent import _clear_point
+
+    lines = [Line("Mech", 404, 242, 36, 12), Line("XP", 400, 260, 18, 16), Line("READY TO TRAIN", 428, 264, 96, 16)]
+    assert _clear_point(S.classify(lines, 1354, 850), lines[0]) == (422, 243)  # above the label's margin
+    assert _clear_point(S.classify(lines[::2], 1354, 850), lines[0]) == (422, 243)  # a read without it too
+
+
+def test_refused_clicks_are_not_repeats_but_have_their_own_limit():
+    agent, _ = make_agent(["quest"] * 14, model="none", refuse=True, max_steps=14)
+    result = agent.run()
+    assert result["stopped"].startswith("refused 12 times in a row")
+
+
+def test_a_panel_still_loading_is_not_clicked_again():
+    agent, bridge = make_agent(["overworld", "overworld", "questboard_open"], model="none", claim=True,
+                               clock=lambda: 0.0)  # fmt: skip
+    agent.run()
+    assert bridge.clicks.count((round(S.QUESTBOARD[0] * 1354), round(S.QUESTBOARD[1] * 850))) == 1
+
+
+def test_two_miscrits_of_one_name_reaching_one_level_are_both_logged():
+    card = [Line("Level Up!", 600, 300, 100, 20), Line("Mech is now level 3!", 560, 340, 180, 16),
+            Line("Continue", 646, 520, 64, 16)]  # fmt: skip
+    agent, _ = make_agent([], model="none")
+    agent.mem.train_clicked = True
+    agent.on_level_up(S.classify(card, 1354, 850), None)  # the first Mech: shown for two reads
+    agent.on_level_up(S.classify(card, 1354, 850), None)
+    agent.mem.train_clicked = True  # the second Mech's training
+    agent.on_level_up(S.classify(card, 1354, 850), None)
+    assert agent.mem.levels == ["Mech 3", "Mech 3"] and agent.mem.trained == 2

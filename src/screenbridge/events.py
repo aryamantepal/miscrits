@@ -76,6 +76,22 @@ def drag(start: Point, end: Point, button: str = "left", duration_s: float = 0.3
     time.sleep(_SETTLE_S)
 
 
+def scroll(point: Point, notches: int) -> None:
+    """Turn the mouse wheel over point: positive notches scroll down, as when reading a list.
+
+    One event per notch, a frame or two apart, so a game that polls once per frame sees
+    each one. Wheel units are lines; a CGEvent's positive value scrolls up, hence the sign.
+    """
+    move(point)
+    step = -1 if notches > 0 else 1
+    for _ in range(abs(notches)):
+        event = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 1, step)
+        Quartz.CGEventSetLocation(event, point)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+        time.sleep(_PRESS_S)
+    time.sleep(_SETTLE_S)
+
+
 def _post_key(keycode: int, is_down: bool, flags: int) -> None:
     event = Quartz.CGEventCreateKeyboardEvent(None, keycode, is_down)
     Quartz.CGEventSetFlags(event, flags)

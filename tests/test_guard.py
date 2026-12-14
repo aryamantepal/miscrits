@@ -52,3 +52,21 @@ def test_a_still_screen_passes():
     lines, _, _ = load_screen("battle_turn")
     guard = PaidButtonGuard(read=lambda png: lines, sleep=lambda s: None)
     guard(blank_capture, *center(lines, "BRIMSTONE"))
+
+
+def run_guard(first, second, x, y):
+    reads = iter([first, second])
+    guard = PaidButtonGuard(read=lambda png: next(reads), sleep=lambda s: None)
+    guard(blank_capture, x, y)
+
+
+def test_numbers_counting_up_beside_a_still_button_pass():
+    cont = Line("Continue", 640, 684, 76, 18)
+    run_guard([cont, Line("+3", 600, 620, 20, 14)], [cont, Line("+7", 600, 620, 20, 14), Line("+2", 700, 640, 20, 14)],
+              678, 693)  # fmt: skip
+
+
+def test_a_button_arriving_under_the_point_is_refused():
+    with pytest.raises(BridgeError, match="still moving"):
+        run_guard([Line("Level Up!", 600, 400, 90, 18)],
+                  [Line("Level Up!", 600, 400, 90, 18), Line("Continue", 640, 684, 76, 18)], 678, 693)  # fmt: skip

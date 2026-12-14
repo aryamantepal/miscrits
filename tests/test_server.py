@@ -39,6 +39,10 @@ class FakeBridge:
     def drag(self, *args):
         return {"action": "drag"}
 
+    def scroll(self, x, y, notches):
+        self.calls.append(("scroll", x, y, notches))
+        return {"action": "scroll"}
+
 
 @pytest.fixture
 def bridge():
@@ -49,7 +53,7 @@ def bridge():
 async def test_exposes_the_tools(bridge):
     async with Client(build_server(bridge)) as client:
         names = {tool.name for tool in (await client.list_tools()).tools}
-    assert {"screenshot", "click", "key", "move", "drag"} <= names
+    assert {"screenshot", "click", "key", "move", "drag", "scroll"} <= names
 
 
 @pytest.mark.anyio
@@ -69,7 +73,8 @@ async def test_click_and_key_reach_the_bridge(bridge):
     async with Client(build_server(bridge)) as client:
         await client.call_tool("click", {"x": 10, "y": 20})
         await client.call_tool("key", {"keys": ["escape"]})
-    assert bridge.calls == [("click", 10, 20, "left", 1), ("key", ["escape"], 80)]
+        await client.call_tool("scroll", {"x": 5, "y": 6, "notches": -3})
+    assert bridge.calls == [("click", 10, 20, "left", 1), ("key", ["escape"], 80), ("scroll", 5, 6, -3)]
 
 
 @pytest.mark.anyio

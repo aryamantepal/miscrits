@@ -3,33 +3,42 @@
 Each step: screenshot, read the text on screen, name the screen, act. Dialogs and menus
 are handled by fixed rules. Battle moves come from a local Ollama model, which picks one
 id from a menu of the buttons that are on screen, so it never invents coordinates. Every
-click still passes through the paid-button guard in guard.py.
+click still passes through the paid-button guard in guard.py. What it learns (the
+collection, damage per enemy species, quests) is kept between runs by state.py.
 
     screenbridge play --battles 3                 # qwen3:8b, reads the screen as text
-    screenbridge play --model qwen3.8:27b-mlx --vision
+    screenbridge play --battles 0 --minutes 120   # two hours, any number of battles
     screenbridge play --model none                # rules only, no model
 """
 
 import difflib
 import json
+import os
 import random
+import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from ... import ollama
 from ...bridge import Bridge
 from ...capture import Capture
 from ...errors import BridgeError
+from ...notify import Notifier
 from ...ocr import Line, recognize
 from . import screen as S
 from . import spots
+from . import team as T
+from .guard import BUTTON_MARGIN
+from .runlog import RunLog
+from .state import State
 
 SYSTEM = """You choose the next move in a Miscrits battle (a creature-catching game).
 You get the battle state as JSON and a menu of moves. Reply with JSON:
@@ -37,10 +46,10 @@ You get the battle state as JSON and a menu of moves. Reply with JSON:
 
 Goals:
 - If "capture" is in the menu, choose it: it is only offered when the chance is high
-  and the species is new this run.
-- Otherwise pick the ability that did the most damage to this enemy in damage_history,
-  or to any enemy if there is no history for it. Try an untried ability when every
-  tried one did little damage (under 15).
+  and the player doesn't own this species yet.
+- Otherwise pick the ability with the highest average in damage_vs_this_enemy, or in
+  damage_vs_any when this enemy has no record (null). Try an ability with no record
+  when every recorded one averages under 15.
 """
 
 SETTLE_S = 1.0  # after an action, before the next screenshot
@@ -49,19 +58,39 @@ SEARCH_TIMEOUT_S = 6.0  # a search spot that starts no battle by then is on cool
 TURN_TIMEOUT_S = 8.0  # wait this long for a clicked move to play out
 MAX_IDLE = 25  # consecutive unknown or loading screens before giving up
 MAX_REPEAT = 6  # the same action on the same screen this many times in a row: stuck
+MAX_REFUSED = 12  # this many refused clicks in a row: the guard won't let play go on
+OPEN_WAIT_S = 3.0  # after opening a panel from the overworld, wait this long before trying again
 SPOT_TRIES = 6  # candidates hovered per search attempt
+STEPS_PER_BATTLE = 60  # the default step limit; a battle took about 20 steps in the logs
+UNKNOWN_DISMISS_AFTER = 3  # unread screens in a row before trying their one plain button
+DISMISS = r"^(continue|okay|ok|close|got it|done)!?$"
+PAGE_SETTLE_S = 0.3  # the list redraws at once; portraits load later, but OCR needs no picture
+LIST_MAX_PAGES = 30
+CARD = (0.22, 0.1, 0.78, 0.78)  # the Captured! card, as fractions of the screen
 
 
 @dataclass
 class Config:
     model: str = "qwen3:8b"
     vision: bool = False
-    battles: int = 3
-    max_steps: int = 400
+    battles: int = 3  # 0: no limit
+    minutes: float | None = None  # stop at the first overworld screen after this long
+    max_steps: int | None = None  # None: STEPS_PER_BATTLE per battle, or none if battles is 0
     capture: bool = True
     capture_at: int = 80
+    scan: bool = True  # read the whole collection on the first Train panel visit
+    rotate: bool = False  # swap low-level miscrits into team slots 2-4 (see team.py)
+    claim: bool = True  # claim finished story chapters' rewards on the Questboard (free)
     dry_run: bool = False
     run_dir: Path | None = None
+    state_path: Path | None = None
+    notify: list[str] = field(default_factory=list)
+    notify_every: int = 5  # battles between progress messages; 0 for none
+
+    def step_limit(self) -> int | None:
+        if self.max_steps:
+            return self.max_steps
+        return self.battles * STEPS_PER_BATTLE + 100 if self.battles else None
 
 
 @dataclass
@@ -69,8 +98,25 @@ class Memory:
     battles: int = 0
     wins: int = 0
     trained: int = 0
-    captured: list[str] = field(default_factory=list)
-    owned: set[str] = field(default_factory=set)  # names seen in the Train panel list
+    captured: list[str] = field(default_factory=list)  # new species this run
+    levels: list[str] = field(default_factory=list)  # "Stalkra 5", level-ups this run
+    quests: list[str] = field(default_factory=list)  # daily quests completed this run
+    started: float = 0.0
+    scanned: bool = False
+    sweep: bool = False  # page down the Train list, training each READY row on the way
+    page: int = 0  # Train list pages below the top
+    page_seen: tuple | None = None  # the bench before the last ▼ click
+    rotate_check: bool = False  # open My Miscrits at the next overworld screen
+    team_pages: int = 0  # My Miscrits bench pages paged through this visit
+    team_seen: tuple | None = None
+    team_dropped: bool = False  # a swap is on the panel, waiting for Save
+    team_reads: dict = field(default_factory=dict)  # (slot, name) -> level options per read
+    leveled_for: int = -1  # the training whose level-up has been logged
+    opened_at: float | None = None  # when the agent last opened a panel from the overworld
+    swaps: list[str] = field(default_factory=list)
+    quest_check: bool = False  # open the Questboard at the next overworld screen
+    claimed: list[str] = field(default_factory=list)  # story chapters claimed this run
+    unknown: int = 0  # unread screens in a row
     in_battle: bool = False
     capture_used: bool = False
     train_check: bool = False
@@ -83,6 +129,7 @@ class Memory:
     turn_passed: bool = True  # the screen left "It's your turn!" since that click
     idle: int = 0
     repeat: tuple[str, int] = ("", 0)  # (state + action + point, times in a row)
+    refused: int = 0  # refused clicks in a row
     train_clicked: bool = False
     stop: str | None = None
 
@@ -95,34 +142,18 @@ def menu_schema(ids: list[str]) -> dict:
     }
 
 
-class RunLog:
-    """runs/<timestamp>-agent/: steps.jsonl plus a small JPEG per step."""
-
-    def __init__(self, root: Path | None):
-        self.root = root
-        if root:
-            root.mkdir(parents=True, exist_ok=True)
-
-    def write(self, step: int, shot: Capture, screen: S.Screen, entry: dict) -> None:
-        if not self.root:
-            return
-        hidden = S.summary_name_lines(screen) if screen.state == "win" else []
-        with Image.open(BytesIO(shot.png)) as im:
-            im = im.convert("RGB")
-            draw = ImageDraw.Draw(im)
-            for ln in hidden:
-                draw.rectangle([ln.x - 4, ln.y - 4, ln.x + ln.w + 4, ln.y + ln.h + 4], fill="black")
-            im.thumbnail((im.width // 2, im.height // 2))
-            im.save(self.root / f"{step:04d}.jpg", quality=60)
-        record = {
-            "step": step,
-            "time": datetime.now(UTC).isoformat(timespec="milliseconds"),
-            "state": screen.state,
-            "text": [ln.as_dict() for ln in screen.lines if ln not in hidden],
-            **entry,
-        }
-        with (self.root / "steps.jsonl").open("a") as f:
-            f.write(json.dumps(record) + "\n")
+def _clear_point(screen: S.Screen, line: Line) -> tuple[float, float]:
+    """A point on line's row, as far from the text below it as can be. A Train row's short
+    name sits just above the XP bar's "XP" label, which flickers in and out of the OCR
+    while the bar shimmers. With the click at the name's middle, the guard saw that label
+    come and go under it and refused the click, even on reads that had missed the label.
+    So the name's top edge goes first, then any point no other text's margin reaches."""
+    others = [o for o in screen.lines if o is not line]
+    cx, cy = line.x + line.w / 2, line.y + line.h / 2
+    for x, y in [(cx, line.y + 1), (cx, cy), (line.x + line.w + 6, line.y + 1)]:
+        if not any(o.contains(x, y, *BUTTON_MARGIN) for o in others):
+            return x, y
+    return cx, cy
 
 
 class Agent:
@@ -135,6 +166,8 @@ class Agent:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         say: Callable[[str], None] = print,
+        state: State | None = None,
+        notify: Callable[[str, str, Path | None], list[str]] | None = None,
     ):
         self.bridge = bridge
         self.config = config
@@ -143,6 +176,8 @@ class Agent:
         self.sleep = sleep
         self.clock = clock
         self.say = say
+        self.state = state if state is not None else State.load(config.state_path)
+        self._notify = notify
         self.mem = Memory()
         self.log = RunLog(config.run_dir)
         self.entry: dict = {}
@@ -150,36 +185,111 @@ class Agent:
     # -- loop ---------------------------------------------------------------------------
 
     def run(self) -> dict:
-        for step in range(1, self.config.max_steps + 1):
+        """Play until a stop condition; always save what was learned and report the end."""
+        try:
+            self._loop()
+        except KeyboardInterrupt:
+            self.mem.stop = "interrupted"
+        except BridgeError as exc:  # the window went away, or permissions were revoked
+            self.mem.stop = f"error: {exc}"
+        except Exception as exc:
+            self.mem.stop = f"crashed: {exc!r}"
+            raise
+        finally:
+            self.finish()
+        return self.summary()
+
+    def _loop(self) -> None:
+        self.mem.started = self.clock()
+        self.mem.train_check = self.config.scan  # open Train first: read the collection
+        self.mem.rotate_check = self.config.rotate
+        self.mem.quest_check = self.config.claim
+        self.state.count("runs")
+        self.notify("Miscrits bot started", self._plan())
+        limit = self.config.step_limit()
+        step = 0
+        while True:
+            step += 1
+            if limit and step > limit:
+                self.mem.stop = f"reached the step limit ({limit})"
+                return
             self.entry = {}
             shot = self.bridge.screenshot()
             screen = S.classify(self.read(shot.png), shot.width, shot.height)
             self.mem.idle = self.mem.idle + 1 if screen.state in ("unknown", "loading") else 0
+            self.mem.unknown = self.mem.unknown + 1 if screen.state == "unknown" else 0
             getattr(self, f"on_{screen.state}")(screen, shot)
-            self.log.write(step, shot, screen, self.entry)
+            self.log.write(step, shot, screen, {"actor": "agent", **self.entry})
             self.say(f"{step:4d} {screen.state:12s} {self.entry.get('action', 'wait')}")
             if self.mem.idle > MAX_IDLE:
                 self.mem.stop = f"stuck: {MAX_IDLE} screens in a row it could not read"
             self._check_progress(screen)
             if self.mem.stop:
-                break
+                return
             self.sleep(SETTLE_S)
-        else:
-            self.mem.stop = f"reached --max-steps {self.config.max_steps}"
-        return self.summary()
 
     def summary(self) -> dict:
         m = self.mem
         return {
-            "stopped": m.stop, "battles": m.battles, "wins": m.wins,
-            "captured": m.captured, "trained": m.trained, "damage": m.damage,
+            "stopped": m.stop, "minutes": self._minutes(), "battles": m.battles, "wins": m.wins,
+            "captured": m.captured, "trained": m.trained, "levels": m.levels, "quests": m.quests,
+            "owned": len(self.state.owned), "swaps": m.swaps, "chapters": m.claimed, "damage": m.damage,
         }  # fmt: skip
+
+    def checkpoint(self) -> None:
+        """Save the state file and summary.json, so a crash loses at most one battle."""
+        try:
+            self.state.save()
+            if self.config.run_dir:
+                self.config.run_dir.mkdir(parents=True, exist_ok=True)
+                (self.config.run_dir / "summary.json").write_text(json.dumps(self.summary(), indent=2) + "\n")
+        except OSError as exc:  # a full disk mustn't end a battle half-way
+            self.say(f"     could not save progress: {exc}")
+
+    def finish(self) -> None:
+        self.log.close()
+        self.checkpoint()
+        self.notify("Miscrits bot stopped", f"{self.mem.stop}\n{self._progress()}")
+
+    def notify(self, title: str, body: str, image: Path | None = None) -> None:
+        if self._notify is None:
+            return
+        self.say(f"     notify: {title}")
+        self.entry.setdefault("notified", []).append(title)
+        for error in self._notify(title, body, image):
+            self.say(f"     notify failed: {error}")
+
+    def _minutes(self) -> float:
+        return round((self.clock() - self.mem.started) / 60, 1) if self.mem.started else 0.0
+
+    def _plan(self) -> str:
+        c = self.config
+        parts = [f"{c.battles} battles" if c.battles else None, f"{c.minutes:g} minutes" if c.minutes else None]
+        limit = " or ".join(p for p in parts if p) or "until stopped"
+        return f"Playing for {limit}. Knows {len(self.state.owned)} miscrits you own."
+
+    def _progress(self) -> str:
+        m = self.mem
+        new = ", ".join(m.captured) or "none"
+        return (
+            f"{m.battles} battles, {m.wins} won, in {self._minutes():g} min. New miscrits: {new}. "
+            f"Trainings: {m.trained}. Quests done: {len(m.quests)}."
+            + (f" Team swaps: {len(m.swaps)}." if self.config.rotate else "")
+        )
 
     def _check_progress(self, screen: S.Screen) -> None:
         # Only input counts: waiting through a long load or turn is progress-neutral,
         # and MAX_IDLE and SEARCH_TIMEOUT_S already bound it.
         if self.entry.get("action", "wait") == "wait":
             return
+        # A refused click did nothing, so it isn't a repeat: the screen was still moving.
+        # Refusals have their own, longer limit.
+        if "refused" in self.entry:
+            self.mem.refused += 1
+            if self.mem.refused >= MAX_REFUSED:
+                self.mem.stop = f"refused {self.mem.refused} times in a row: {self.entry['refused']}"
+            return
+        self.mem.refused = 0
         key = f"{screen.state} {self.entry['action']} {self.entry.get('point')}"
         last, count = self.mem.repeat
         count = count + 1 if key == last else 1
@@ -197,6 +307,18 @@ class Agent:
             self.bridge.click(x, y)
             return True
         except BridgeError as exc:  # the guard refused, or another app is on top
+            self.entry["refused"] = str(exc)
+            self.say(f"     refused: {exc}")
+            return False
+
+    def drag(self, start: tuple[float, float], end: tuple[float, float], what: str, ms: int) -> bool:
+        self.entry.update(action=f"drag {what}", point=[round(start[0]), round(start[1])], to=[round(end[0]), round(end[1])])
+        if self.config.dry_run:
+            return True
+        try:
+            self.bridge.drag(*start, *end, duration_ms=ms)
+            return True
+        except BridgeError as exc:
             self.entry["refused"] = str(exc)
             self.say(f"     refused: {exc}")
             return False
@@ -222,7 +344,19 @@ class Agent:
     def on_level_up(self, screen: S.Screen, shot: Capture) -> None:
         if self.mem.train_clicked:
             self.mem.trained += 1
+            self.state.count("trained")
             self.mem.train_clicked = False
+            self.mem.rotate_check = self.config.rotate  # it may have outgrown the bench
+        up = S.level_up(screen)
+        if up:
+            name, raw = up
+            level = S.read_level(raw, self.state.level(name))
+            if level is not None:
+                self.state.saw(name, level)
+                # One card per training, shown for a few reads; two Mechs can both reach 3.
+                if self.mem.leveled_for != self.mem.trained:
+                    self.mem.leveled_for = self.mem.trained
+                    self.mem.levels.append(f"{name} {level}")
         self._dismiss(screen, r"^continue$", "Continue")
 
     def on_new_ability(self, screen: S.Screen, shot: Capture) -> None:
@@ -230,12 +364,42 @@ class Agent:
         self._dismiss(screen, r"^continue$", "Continue")
 
     def on_quest(self, screen: S.Screen, shot: Capture) -> None:
+        text = S.quest_text(screen)
+        if text and text not in self.mem.quests:
+            self.mem.quests.append(text)
+            self.state.quest_done(text)
+            daily = screen.find(r"daily quest completed") is not None
+            self.notify("Daily quest done" if daily else "Story quest step done", text)
+            self.mem.quest_check = self.config.claim  # it may have finished a chapter
         self._dismiss(screen, r"^okay$|^ok$", "Okay")
+
+    def on_questboard(self, screen: S.Screen, shot: Capture) -> None:
+        self.mem.opened_at = None
+        if S.chapter_claimable(screen):
+            claim = screen.find(r"^claim$")
+            title = S.chapter_title(screen) or "a chapter"
+            if claim and self.click_line(claim, f"Claim ({title})"):
+                if title not in self.mem.claimed:
+                    self.mem.claimed.append(title)
+                    self.notify("Story chapter reward claimed", title)
+            elif not claim:
+                self.wait("no Claim button read yet")
+            return
+        self.mem.quest_check = False  # nothing to claim: the current chapter is still open
+        self.click(*screen.at(*S.QUESTBOARD_CLOSE), "close the Questboard")
+
+    def on_chapter_complete(self, screen: S.Screen, shot: Capture) -> None:
+        self._dismiss(screen, r"^continue$", "Continue")
 
     def on_captured(self, screen: S.Screen, shot: Capture) -> None:
         name = S.captured_name(screen)
         if name and name not in self.mem.captured:
+            rating = S.captured_rating(screen)
             self.mem.captured.append(name)
+            self.state.add_capture(name, rating)
+            self.state.count("captures")
+            title = f"New miscrit: {name}" + (f" (rating {rating})" if rating else "")
+            self.notify(title, self._progress(), self._card_picture(shot, name))
         self._dismiss(screen, r"^keep$", "Keep")
 
     def on_capture_used(self, screen: S.Screen, shot: Capture) -> None:
@@ -249,41 +413,141 @@ class Agent:
             self.mem.wins += 1
             self.mem.train_check = True
             self._record_damage(None)
+            self.state.count("battles")
+            self.state.count("wins")
+            self._battle_over()
         self._dismiss(screen, r"^continue$", "Continue")
 
     def on_lose(self, screen: S.Screen, shot: Capture) -> None:
-        self.mem.in_battle = False
-        self.mem.battles += 1
+        if self.mem.in_battle:
+            self.mem.in_battle = False
+            self.mem.battles += 1
+            self.state.count("battles")
+            self.state.count("losses")
         self.mem.stop = "lost a battle; heal the team before running again"
         self._dismiss(screen, r"^continue$", "Continue")
 
+    def _card_picture(self, shot: Capture, name: str) -> Path | None:
+        """The middle of the screen, where the Captured! card sits; the player name isn't there."""
+        if not self.config.run_dir:
+            return None
+        path = self.config.run_dir / f"captured-{len(self.mem.captured):02d}-{name.replace(' ', '_')}.jpg"
+        with Image.open(BytesIO(shot.png)) as im:
+            w, h = im.size
+            box = (int(CARD[0] * w), int(CARD[1] * h), int(CARD[2] * w), int(CARD[3] * h))
+            im.convert("RGB").crop(box).save(path, quality=85)
+        return path
+
+    def _battle_over(self) -> None:
+        self.checkpoint()
+        every = self.config.notify_every
+        if every and self.mem.battles % every == 0:
+            self.notify(f"Miscrits bot: {self.mem.battles} battles", self._progress())
+
     def on_train_panel(self, screen: S.Screen, shot: Capture) -> None:
-        self.mem.owned.update(S.owned_names(screen))
         cover = screen.find(r"^continue$|^okay$")
         if cover:  # a card lies over the panel, whose text still shows through
             self.click_line(cover, cover.text)
+            return
+        rows = S.collection_rows(screen)
+        for row in rows:
+            if row.name:
+                self.state.saw(row.name, row.level, row.team)
+        if self.config.scan and not self.mem.scanned:
+            self._scan(screen)
             return
         free = screen.find(r"^train now$")
         if free:
             if self.click_line(free, "TRAIN NOW (free)"):
                 self.mem.train_clicked = True
             return
-        rows = S.ready_rows(screen)
-        if rows:
-            self.click_line(rows[0], f"{rows[0].text} (ready to train)")
+        ready = S.ready_rows(screen)
+        if ready:  # re-read this page after each one: training re-sorts the list
+            x, y = _clear_point(screen, ready[0])
+            self.click(x, y, f"{ready[0].text} (ready to train)")
+            return
+        if self.mem.sweep and self._next_page(screen, rows):
             return
         self.mem.train_check = False
         self.click(*screen.at(*S.TRAIN_PANEL_CLOSE), "close Train panel")
 
+    def _next_page(self, screen: S.Screen, rows: list[S.Row]) -> bool:
+        """Page the bench down for the sweep; False at the end. The panel reopens at the top of
+        the list, so there's no paging back up."""
+        mem = self.mem
+        shown = S.bench_page(rows)
+        if S.list_ended(rows) or shown == mem.page_seen or mem.page >= LIST_MAX_PAGES:
+            mem.sweep, mem.page_seen, mem.page = False, None, 0
+            return False
+        mem.page_seen = shown
+        mem.page += 1
+        self.click(*screen.at(*S.LIST_DOWN), f"next page of the list ({mem.page})")
+        return True
+
+    def _page(self, screen: S.Screen, arrow: tuple[float, float], times: int) -> None:
+        for _ in range(times if not self.config.dry_run else 0):
+            self.bridge.click(*screen.at(*arrow))
+            self.sleep(PAGE_SETTLE_S)
+
+    def on_team_panel(self, screen: S.Screen, shot: Capture) -> None:
+        """One swap per visit, then Save: after a drop, the bench page doesn't refresh until
+        the panel is saved and reopened, so a second swap would read a stale bench."""
+        mem = self.mem
+        mem.opened_at = None
+        if not T.settled(screen.lines, screen.width):
+            self.wait("My Miscrits is sliding in, or a drop is settling")
+            return
+        if mem.team_dropped:
+            save = screen.find(r"^save$")
+            if save and self.click_line(save, "Save"):
+                self._team_done()
+            elif not save:
+                self.wait("no Save button read yet")
+            return
+        team, bench = T.cards(screen.lines, screen.width, screen.height)
+        reads = [mem.team_reads.setdefault((i, c.name), []) for i, c in enumerate(team)]
+        for read, card in zip(reads, team, strict=True):
+            read.append(card.options)
+        shown = tuple(c.name for c in bench)
+        if not T.last_page(screen.lines) and shown != mem.team_seen and mem.team_pages < LIST_MAX_PAGES:
+            mem.team_seen = shown
+            mem.team_pages += 1
+            self.click(*screen.at(*T.BENCH_NEXT), f"next bench page ({mem.team_pages})")
+            return
+        if any(len(read) < 2 for read in reads):  # the team's XP numbers misread now and then
+            self.wait("reading the team's levels once more")
+            return
+        for read, card in zip(reads, team, strict=True):
+            card.level = T.agree(read)
+        plan = T.plan_swap(team, bench)
+        if plan is None:
+            self.entry["team"] = [(c.name, c.level) for c in team]
+            self.click(*screen.at(*T.CLOSE), "close My Miscrits (no swap needed)")
+            self._team_done()
+            return
+        card, slot = plan
+        out = team[slot]
+        swap = f"{card.name} (level {card.level}) in for {out.name} (level {out.level})"
+        if self.drag((card.x, card.y), screen.at(*T.TEAM_DROP[slot]), swap, T.DRAG_MS):
+            mem.team_dropped = True
+            mem.swaps.append(swap)
+
+    def _team_done(self) -> None:
+        self.mem.rotate_check = self.mem.team_dropped = False
+        self.mem.team_pages, self.mem.team_seen = 0, None
+        self.mem.team_reads = {}
+
     def on_battle(self, screen: S.Screen, shot: Capture) -> None:
         if not self.mem.in_battle:
-            self._start_battle()
+            self._start_battle(screen)
         self.mem.turn_passed = True
         self.wait("opponent's turn or animation")
 
     def on_battle_turn(self, screen: S.Screen, shot: Capture) -> None:
         if not self.mem.in_battle:
-            self._start_battle()
+            self._start_battle(screen)
+            if self.config.capture and not self.state.collection_read:
+                self.say("     no capture this battle: the whole collection hasn't been read yet")
         mem = self.mem
         if not mem.turn_passed and mem.moved_at and self.clock() - mem.moved_at < TURN_TIMEOUT_S:
             self.wait("the last move is still playing out")
@@ -300,11 +564,14 @@ class Agent:
         state = {
             "enemy": b["enemy"], "enemy_hp": b["enemy_hp"], "my_miscrit": b["mine"], "my_hp": b["my_hp"],
             "capture_chance": b["capture_chance"], "capture_at": self.config.capture_at,
-            "captured_this_run": self.mem.captured, "damage_history": self.mem.damage[-12:],
-            "already_owned": b["enemy"] in self.mem.owned,
+            "already_owned": self.state.owns(b["enemy"]),
+            "damage_vs_this_enemy": {n: self.state.average(n, b["enemy"]) for n in abilities},
+            "damage_vs_any": {n: self.state.average(n) for n in abilities},
         }  # fmt: skip
         choice, reason, source = self.decide(state, menu, shot)
-        self.entry.update(decision={"choice": choice, "reason": reason, "by": source, "state": state})
+        self.entry.update(decision={
+            "choice": choice, "reason": reason, "by": source, "state": state, "menu": [m["id"] for m in menu],
+        })  # fmt: skip
         if choice == "capture":
             if self.click_line(b["capture"], "Capture!"):
                 self.mem.capture_used = True
@@ -323,11 +590,27 @@ class Agent:
             button = screen.find(r"^train$", (0.3, 0.0, 0.6, 0.1))
             if button:
                 self.click_line(button, "Train")
+                if self.config.dry_run:  # the panel won't open: don't ask again every step
+                    mem.train_check = False
                 return
             mem.train_check = False
-        if mem.battles >= self.config.battles:
-            mem.stop = f"done: {mem.battles} battles"
-            self.wait(mem.stop)
+        if self._budget_spent():  # no rotating or claiming after the last battle
+            return
+        if mem.opened_at is not None and self.clock() - mem.opened_at < OPEN_WAIT_S:
+            self.wait("a panel is opening")  # the Questboard says Loading... for about 1 s
+            return
+        mem.opened_at = None
+        if mem.rotate_check:
+            mem.opened_at = self.clock()
+            self.click(*screen.at(*T.OPEN), "My Miscrits (team rotation)")
+            if self.config.dry_run:
+                mem.rotate_check = False
+            return
+        if mem.quest_check:
+            mem.opened_at = self.clock()
+            self.click(*screen.at(*S.QUESTBOARD), "Questboard (claim finished chapters)")
+            if self.config.dry_run:
+                mem.quest_check = False
             return
         if mem.search:
             x, y, t = mem.search
@@ -338,11 +621,64 @@ class Agent:
             mem.search = None
         self._search(screen, shot)
 
+    def _budget_spent(self) -> bool:
+        mem, c = self.mem, self.config
+        if c.battles and mem.battles >= c.battles:
+            mem.stop = f"done: {mem.battles} battles"
+        elif c.minutes and self.clock() - mem.started >= c.minutes * 60:
+            mem.stop = f"done: {c.minutes:g} minutes"
+        else:
+            return False
+        self.wait(mem.stop)
+        return True
+
     def on_loading(self, screen: S.Screen, shot: Capture) -> None:
         self.wait("loading")
 
     def on_unknown(self, screen: S.Screen, shot: Capture) -> None:
+        # A popup the agent has no rule for. If it stays, and it has one plain button, press it.
+        if self.mem.unknown >= UNKNOWN_DISMISS_AFTER:
+            buttons = screen.find_all(DISMISS)
+            if len(buttons) == 1:
+                self.click_line(buttons[0], f"{buttons[0].text} (unfamiliar screen)")
+                return
         self.wait("unknown screen")
+
+    def _scan(self, screen: S.Screen) -> None:
+        """Page through the Train panel's list with its ▼ button, noting every miscrit, then
+        go back up. Training waits for the sweep that follows: it re-sorts the list by level,
+        which would make a scan skip a row. Bench miscrits can be READY with no glow on Train."""
+        self.mem.scanned = True
+        down = screen.at(*S.LIST_DOWN)
+        rows = S.collection_rows(screen)
+        seen = {r.name for r in rows if r.name}
+        ready = {ln.text for ln in S.ready_rows(screen)}
+        self.entry.update(action="scan collection", point=[round(down[0]), round(down[1])])
+        pages, shown, end = 0, S.bench_page(rows), S.list_ended(rows)
+        try:
+            while not self.config.dry_run and not end and pages < LIST_MAX_PAGES:
+                self.bridge.click(*down)
+                pages += 1
+                self.sleep(PAGE_SETTLE_S)
+                shot = self.bridge.screenshot()
+                page = S.classify(self.read(shot.png), shot.width, shot.height)
+                if page.state != "train_panel":
+                    break  # a card came up, or the panel closed
+                rows = S.collection_rows(page)
+                for row in rows:
+                    if row.name:
+                        self.state.saw(row.name, row.level, row.team)
+                        seen.add(row.name)
+                ready |= {ln.text for ln in S.ready_rows(page)}
+                end = S.list_ended(rows) or S.bench_page(rows) == shown
+                shown = S.bench_page(rows)
+            if end or S.list_ended(S.collection_rows(screen)):
+                self.state.collection_read = datetime.now(UTC).isoformat(timespec="seconds")
+            self._page(screen, S.LIST_UP, pages)
+        except BridgeError as exc:
+            self.entry["refused"] = str(exc)
+        self.mem.sweep = bool(ready)
+        self.entry["scan"] = {"names": len(seen), "pages": pages, "ready": sorted(ready)}
 
     # -- helpers ------------------------------------------------------------------------
 
@@ -354,14 +690,17 @@ class Agent:
             and not self.mem.capture_used
             and (b["capture_chance"] or 0) >= self.config.capture_at
             and b["enemy"] not in self.mem.captured
-            and b["enemy"] not in self.mem.owned
+            and not self.state.owns(b["enemy"])
+            and self.state.collection_read is not None  # else a "new" species may be owned
         )
 
     def _moved(self) -> None:
         self.mem.moved_at = self.clock()
         self.mem.turn_passed = False
 
-    def _start_battle(self) -> None:
+    def _start_battle(self, screen: S.Screen) -> None:
+        b = S.battle(screen)
+        self.entry["battle_start"] = {k: b[k] for k in ("enemy", "enemy_hp", "mine", "my_hp")}
         self.mem.in_battle = True
         self.mem.capture_used = False
         self.mem.last_move = None
@@ -389,9 +728,10 @@ class Agent:
             after = b["enemy_hp"][0]
         else:
             return
-        self.mem.damage.append(
-            {"enemy": move["enemy"], "ability": move["ability"], "damage": move["hp_before"][0] - after}
-        )
+        damage = move["hp_before"][0] - after
+        self.mem.damage.append({"enemy": move["enemy"], "ability": move["ability"], "damage": damage})
+        if move["enemy"]:
+            self.state.hit(move["enemy"], move["ability"], damage)
         self.mem.last_move = None
 
     def default_choice(self, state: dict, menu: list[dict]) -> str:
@@ -399,14 +739,8 @@ class Agent:
         if "capture" in ids:
             return "capture"
         abilities = [i for i in ids if i.startswith("ability:")]
-
-        def avg(name: str, enemy: str | None) -> float | None:
-            hits = [d["damage"] for d in self.mem.damage
-                    if d["ability"] == name and (enemy is None or d["enemy"] == enemy)]  # fmt: skip
-            return sum(hits) / len(hits) if hits else None
-
         for enemy in (state["enemy"], None):
-            scored = [(avg(i.removeprefix("ability:"), enemy), i) for i in abilities]
+            scored = [(self.state.average(i.removeprefix("ability:"), enemy), i) for i in abilities]
             scored = [(s, i) for s, i in scored if s is not None]
             if scored:
                 return max(scored)[1]
@@ -466,17 +800,27 @@ def default_run_dir() -> Path:
     return Path("runs") / f"{stamp}-agent"
 
 
-def play(bridge: Bridge, config: Config) -> dict[str, Any]:
-    agent = Agent(bridge, config)
+@contextmanager
+def keep_awake(enabled: bool = True) -> Iterator[None]:
+    """Hold off display and system sleep while playing: a locked screen can't be captured."""
+    proc = None
+    if enabled:
+        try:
+            proc = subprocess.Popen(
+                ["caffeinate", "-dims", "-w", str(os.getpid())],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )  # fmt: skip
+        except OSError:
+            proc = None
     try:
-        agent.run()
-    except KeyboardInterrupt:
-        agent.mem.stop = "interrupted"
-    except BridgeError as exc:
-        agent.mem.stop = f"error: {exc}"
+        yield
     finally:
-        result = agent.summary()
-        if config.run_dir:
-            config.run_dir.mkdir(parents=True, exist_ok=True)
-            (config.run_dir / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
-    return result
+        if proc:
+            proc.terminate()
+
+
+def play(bridge: Bridge, config: Config) -> dict[str, Any]:
+    notifier = Notifier(config.notify)  # a bad --notify fails here, before any input
+    agent = Agent(bridge, config, notify=notifier.send if config.notify else None)
+    with keep_awake(not config.dry_run):
+        return agent.run()
