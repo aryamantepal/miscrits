@@ -108,7 +108,7 @@ def find_window(
     pid = int(app.processIdentifier())
     if not activate:
         raise BridgeError(f"{name} is running (pid {pid}) but its window is not on screen.")
-    _activate(pid)
+    activate_app(pid)
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         window = pick_window(on_screen_windows(), name, by)
@@ -122,24 +122,40 @@ def find_window(
     )
 
 
-def focused_pid() -> int | None:
-    """The pid of the app that has keyboard focus, read through Accessibility.
+# Every Accessibility call waits on the app that answers it. Without a timeout a busy or
+# reconnecting game blocks the call indefinitely, as happened in the controls run.
+AX_TIMEOUT_S = 2.0
 
-    NSWorkspace.frontmostApplication is only refreshed by a run loop, which a CLI or
-    stdio server does not run, so it can report a stale app.
+
+def _ax_system() -> Any:
+    element = HIServices.AXUIElementCreateSystemWide()
+    HIServices.AXUIElementSetMessagingTimeout(element, AX_TIMEOUT_S)
+    return element
+
+
+def _ax_app(pid: int) -> Any:
+    element = HIServices.AXUIElementCreateApplication(pid)
+    HIServices.AXUIElementSetMessagingTimeout(element, AX_TIMEOUT_S)
+    return element
+
+
+def is_frontmost(pid: int) -> bool:
+    """Ask the app itself through Accessibility whether it is the active app.
+
+    Not NSWorkspace.frontmostApplication: it is only refreshed by a run loop, which a
+    CLI or stdio server does not run. Not the system-wide AXFocusedApplication either:
+    with Miscrits in front it failed or hung while the app's own AXFrontmost answered
+    in about 0.1 s.
     """
-    system = HIServices.AXUIElementCreateSystemWide()
-    err, app = HIServices.AXUIElementCopyAttributeValue(system, "AXFocusedApplication", None)
-    if err != 0 or app is None:
-        return None
-    err, pid = HIServices.AXUIElementGetPid(app, None)
-    return pid if err == 0 else None
+    err, value = HIServices.AXUIElementCopyAttributeValue(_ax_app(pid), "AXFrontmost", None)
+    return err == 0 and bool(value)
 
 
 def pid_at(point: tuple[float, float]) -> int | None:
     """The pid of the app whose UI is topmost at a global point, by Accessibility hit-test."""
-    system = HIServices.AXUIElementCreateSystemWide()
-    err, element = HIServices.AXUIElementCopyElementAtPosition(system, point[0], point[1], None)
+    err, element = HIServices.AXUIElementCopyElementAtPosition(
+        _ax_system(), point[0], point[1], None
+    )
     if err != 0 or element is None:
         return None
     err, pid = HIServices.AXUIElementGetPid(element, None)
@@ -165,9 +181,8 @@ def require_on_top(window: Window, point: tuple[float, float]) -> None:
     )
 
 
-def _activate(pid: int) -> None:
-    app = HIServices.AXUIElementCreateApplication(pid)
-    HIServices.AXUIElementSetAttributeValue(app, "AXFrontmost", True)
+def activate_app(pid: int) -> None:
+    HIServices.AXUIElementSetAttributeValue(_ax_app(pid), "AXFrontmost", True)
     running = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
     if running is not None:
         running.activateWithOptions_(AppKit.NSApplicationActivateAllWindows)
@@ -175,12 +190,12 @@ def _activate(pid: int) -> None:
 
 def bring_to_front(window: Window, timeout_s: float = 4.0) -> None:
     """Make the window's app frontmost so input lands in it. Raises if it will not come."""
-    if focused_pid() == window.pid:
+    if is_frontmost(window.pid):
         return
-    _activate(window.pid)
+    activate_app(window.pid)
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        if focused_pid() == window.pid:
+        if is_frontmost(window.pid):
             # Focus moves before the window is ordered in, and a switch into or out of a
             # fullscreen Space animates for about half a second. Clicks sent during that
             # are dropped (seen in scripts/selftest.py), keys are not.
