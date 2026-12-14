@@ -59,6 +59,7 @@ TURN_TIMEOUT_S = 8.0  # wait this long for a clicked move to play out
 MAX_IDLE = 25  # consecutive unknown or loading screens before giving up
 MAX_REPEAT = 6  # the same action on the same screen this many times in a row: stuck
 MAX_REFUSED = 12  # this many refused clicks in a row: the guard won't let play go on
+OPEN_WAIT_S = 3.0  # after opening a panel from the overworld, wait this long before trying again
 SPOT_TRIES = 6  # candidates hovered per search attempt
 STEPS_PER_BATTLE = 60  # the default step limit; a battle took about 20 steps in the logs
 UNKNOWN_DISMISS_AFTER = 3  # unread screens in a row before trying their one plain button
@@ -109,6 +110,9 @@ class Memory:
     team_pages: int = 0  # My Miscrits bench pages paged through this visit
     team_seen: tuple | None = None
     team_dropped: bool = False  # a swap is on the panel, waiting for Save
+    team_reads: dict = field(default_factory=dict)  # (slot, name) -> level options per read
+    leveled_for: int = -1  # the training whose level-up has been logged
+    opened_at: float | None = None  # when the agent last opened a panel from the overworld
     swaps: list[str] = field(default_factory=list)
     quest_check: bool = False  # open the Questboard at the next overworld screen
     claimed: list[str] = field(default_factory=list)  # story chapters claimed this run
@@ -349,7 +353,9 @@ class Agent:
             level = S.read_level(raw, self.state.level(name))
             if level is not None:
                 self.state.saw(name, level)
-                if f"{name} {level}" not in self.mem.levels:
+                # One card per training, shown for a few reads; two Mechs can both reach 3.
+                if self.mem.leveled_for != self.mem.trained:
+                    self.mem.leveled_for = self.mem.trained
                     self.mem.levels.append(f"{name} {level}")
         self._dismiss(screen, r"^continue$", "Continue")
 
@@ -368,6 +374,7 @@ class Agent:
         self._dismiss(screen, r"^okay$|^ok$", "Okay")
 
     def on_questboard(self, screen: S.Screen, shot: Capture) -> None:
+        self.mem.opened_at = None
         if S.chapter_claimable(screen):
             claim = screen.find(r"^claim$")
             title = S.chapter_title(screen) or "a chapter"
@@ -486,6 +493,7 @@ class Agent:
         """One swap per visit, then Save: after a drop, the bench page doesn't refresh until
         the panel is saved and reopened, so a second swap would read a stale bench."""
         mem = self.mem
+        mem.opened_at = None
         if not T.settled(screen.lines, screen.width):
             self.wait("My Miscrits is sliding in, or a drop is settling")
             return
@@ -497,12 +505,20 @@ class Agent:
                 self.wait("no Save button read yet")
             return
         team, bench = T.cards(screen.lines, screen.width, screen.height)
+        reads = [mem.team_reads.setdefault((i, c.name), []) for i, c in enumerate(team)]
+        for read, card in zip(reads, team, strict=True):
+            read.append(card.options)
         shown = tuple(c.name for c in bench)
         if not T.last_page(screen.lines) and shown != mem.team_seen and mem.team_pages < LIST_MAX_PAGES:
             mem.team_seen = shown
             mem.team_pages += 1
             self.click(*screen.at(*T.BENCH_NEXT), f"next bench page ({mem.team_pages})")
             return
+        if any(len(read) < 2 for read in reads):  # the team's XP numbers misread now and then
+            self.wait("reading the team's levels once more")
+            return
+        for read, card in zip(reads, team, strict=True):
+            card.level = T.agree(read)
         plan = T.plan_swap(team, bench)
         if plan is None:
             self.entry["team"] = [(c.name, c.level) for c in team]
@@ -519,6 +535,7 @@ class Agent:
     def _team_done(self) -> None:
         self.mem.rotate_check = self.mem.team_dropped = False
         self.mem.team_pages, self.mem.team_seen = 0, None
+        self.mem.team_reads = {}
 
     def on_battle(self, screen: S.Screen, shot: Capture) -> None:
         if not self.mem.in_battle:
@@ -579,12 +596,18 @@ class Agent:
             mem.train_check = False
         if self._budget_spent():  # no rotating or claiming after the last battle
             return
+        if mem.opened_at is not None and self.clock() - mem.opened_at < OPEN_WAIT_S:
+            self.wait("a panel is opening")  # the Questboard says Loading... for about 1 s
+            return
+        mem.opened_at = None
         if mem.rotate_check:
+            mem.opened_at = self.clock()
             self.click(*screen.at(*T.OPEN), "My Miscrits (team rotation)")
             if self.config.dry_run:
                 mem.rotate_check = False
             return
         if mem.quest_check:
+            mem.opened_at = self.clock()
             self.click(*screen.at(*S.QUESTBOARD), "Questboard (claim finished chapters)")
             if self.config.dry_run:
                 mem.quest_check = False

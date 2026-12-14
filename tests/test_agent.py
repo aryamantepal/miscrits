@@ -362,7 +362,7 @@ def test_rotation_pages_to_the_lowest_and_swaps_one_then_saves():
 
 def test_rotation_closes_the_panel_when_no_swap_helps():
     from screenbridge.targets.miscrits import team as T
-    agent, bridge = make_agent(["team_last"], model="none", rotate=True)
+    agent, bridge = make_agent(["team_last", "team_last"], model="none", rotate=True)
     agent.run()
     assert bridge.clicks == [(round(T.CLOSE[0] * 1354), round(T.CLOSE[1] * 850))] and bridge.drags == []
 
@@ -433,3 +433,22 @@ def test_refused_clicks_are_not_repeats_but_have_their_own_limit():
     agent, _ = make_agent(["quest"] * 14, model="none", refuse=True, max_steps=14)
     result = agent.run()
     assert result["stopped"].startswith("refused 12 times in a row")
+
+
+def test_a_panel_still_loading_is_not_clicked_again():
+    agent, bridge = make_agent(["overworld", "overworld", "questboard_open"], model="none", claim=True,
+                               clock=lambda: 0.0)  # fmt: skip
+    agent.run()
+    assert bridge.clicks.count((round(S.QUESTBOARD[0] * 1354), round(S.QUESTBOARD[1] * 850))) == 1
+
+
+def test_two_miscrits_of_one_name_reaching_one_level_are_both_logged():
+    card = [Line("Level Up!", 600, 300, 100, 20), Line("Mech is now level 3!", 560, 340, 180, 16),
+            Line("Continue", 646, 520, 64, 16)]  # fmt: skip
+    agent, _ = make_agent([], model="none")
+    agent.mem.train_clicked = True
+    agent.on_level_up(S.classify(card, 1354, 850), None)  # the first Mech: shown for two reads
+    agent.on_level_up(S.classify(card, 1354, 850), None)
+    agent.mem.train_clicked = True  # the second Mech's training
+    agent.on_level_up(S.classify(card, 1354, 850), None)
+    assert agent.mem.levels == ["Mech 3", "Mech 3"] and agent.mem.trained == 2

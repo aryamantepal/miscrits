@@ -40,6 +40,7 @@ class Card:
     level: int | None
     x: float  # where to grab it, or drop onto it, in screenshot pixels
     y: float
+    options: frozenset[int] = frozenset()  # team cards: every level this read can mean
 
 
 def plan_swap(team: list[Card], bench: list[Card], margin: int = MARGIN) -> tuple[Card, int] | None:
@@ -86,6 +87,22 @@ def _level(xp_max: int | None, ceiling: float = MAX_LEVEL) -> int | None:
     return None
 
 
+def level_options(xp_max: int | None) -> frozenset[int]:
+    """Every level an XP read can mean: as read, and without a stray last digit."""
+    levels = {level_from_xp(xp) for xp in (xp_max, xp_max // 10 if xp_max and xp_max >= 100 else None)}
+    return frozenset(level for level in levels if level is not None and level <= MAX_LEVEL)
+
+
+def agree(reads: list[frozenset[int]]) -> int | None:
+    """A team slot's level from all its reads in one visit. Unlike the bench, the team has
+    no level order to catch a stray digit, and one read of a level 3 says "70/201" (level 14)
+    where the next says "0/20". The level every read allows wins; if more than one does,
+    the reads all said the same, so the number as read (the highest). None if they disagree."""
+    reads = [r for r in reads if r]
+    common = frozenset.intersection(*reads) if reads else frozenset()
+    return max(common) if common else None
+
+
 def settled(lines: list[Line], width: int) -> bool:
     """The panel fades and slides in from the left for about 0.5 s, and right after a drop
     every portrait says "Drag Here to Replace". Read it only when neither is going on."""
@@ -107,7 +124,7 @@ def cards(lines: list[Line], width: int, height: int) -> tuple[list[Card], list[
             continue
         xp = _xp_max(lines, ln)
         if _TEAM_NAMES[0] * height <= ln.y <= _TEAM_NAMES[1] * height:
-            team.append(Card(ln.text.strip(), _level(xp), ln.x + 27, 0.341 * height))
+            team.append(Card(ln.text.strip(), _level(xp), ln.x + 27, 0.341 * height, level_options(xp)))
         elif any(abs(ln.y - row * height) <= _ROW * height for row in _BENCH_ROWS):
             bench.append(Card(ln.text.strip(), xp, ln.x + 22, ln.y + 21))
     team.sort(key=lambda c: c.x)

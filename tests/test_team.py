@@ -1,6 +1,7 @@
 import pytest
 
 from conftest import load_screen
+from screenbridge.targets.miscrits import team as T
 from screenbridge.targets.miscrits.team import Card, cards, last_page, level_from_xp, plan_swap, settled
 
 
@@ -63,3 +64,11 @@ def test_not_settled_while_sliding_in_or_right_after_a_drop():
     for name in ("team_sliding", "team_drop"):
         lines, w, _ = load_screen(name)
         assert not settled(lines, w)
+
+
+def test_team_levels_agree_across_reads():
+    assert T.level_options(201) == {14, 3} and T.level_options(20) == {3}
+    assert T.agree([T.level_options(201), T.level_options(20)]) == 3  # "70/201" was a stray digit
+    assert T.agree([T.level_options(14), T.level_options(141)]) == 2
+    assert T.agree([T.level_options(878)] * 2) == 32  # read the same every time: as read
+    assert T.agree([T.level_options(20), T.level_options(57)]) is None
