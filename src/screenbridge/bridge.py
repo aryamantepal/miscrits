@@ -9,7 +9,7 @@ from .capture import Capture, capture
 from .errors import BridgeError
 from .coords import image_scale, to_screen
 from .keys import parse_sequence
-from .window import Window, bring_to_front, find_window
+from .window import Window, bring_to_front, find_window, require_on_top
 
 
 def _now() -> str:
@@ -46,6 +46,7 @@ class Bridge:
         window = self._prepare()
         point = to_screen(x, y, window.bounds)
         bring_to_front(window)
+        require_on_top(window, point)
         events.click(point, button, count)
         return self._record(
             "click", window, x=x, y=y, button=button, count=count, screen_point=point
@@ -55,6 +56,7 @@ class Bridge:
         window = self._prepare()
         point = to_screen(x, y, window.bounds)
         bring_to_front(window)
+        require_on_top(window, point)
         events.move(point)
         return self._record("move", window, x=x, y=y, screen_point=point)
 
@@ -65,6 +67,8 @@ class Bridge:
         start = to_screen(x1, y1, window.bounds)
         end = to_screen(x2, y2, window.bounds)
         bring_to_front(window)
+        require_on_top(window, start)
+        require_on_top(window, end)
         events.drag(start, end, button, duration_ms / 1000)
         return self._record(
             "drag", window, start=[x1, y1], end=[x2, y2], button=button,

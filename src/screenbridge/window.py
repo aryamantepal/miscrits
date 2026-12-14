@@ -13,6 +13,7 @@ from .coords import Bounds
 from .errors import BridgeError
 
 MIN_SIDE_PT = 100  # ignore tooltips, menus and other small helper windows
+SWITCH_SETTLE_S = 0.8
 
 
 @dataclass(frozen=True)
@@ -113,6 +114,35 @@ def focused_pid() -> int | None:
     return pid if err == 0 else None
 
 
+def pid_at(point: tuple[float, float]) -> int | None:
+    """The pid of the app whose UI is topmost at a global point, by Accessibility hit-test."""
+    system = HIServices.AXUIElementCreateSystemWide()
+    err, element = HIServices.AXUIElementCopyElementAtPosition(system, point[0], point[1], None)
+    if err != 0 or element is None:
+        return None
+    err, pid = HIServices.AXUIElementGetPid(element, None)
+    return pid if err == 0 else None
+
+
+def require_on_top(window: Window, point: tuple[float, float]) -> None:
+    """Refuse input unless the window's app is what a real click at `point` would hit.
+
+    Capture works on covered windows and keys go to the focused app, so without this
+    check a click can land in whatever sits on top, such as another app's window or an
+    overlay. (It checks the app, not the window: it cannot tell two of the app's
+    windows apart.)
+    """
+    owner = pid_at(point)
+    if owner == window.pid:
+        return
+    app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(owner or -1)
+    who = f"{app.localizedName()} (pid {owner})" if app else "nothing Accessibility can identify"
+    raise BridgeError(
+        f"At screen point ({point[0]:.0f}, {point[1]:.0f}) the topmost app is {who}, "
+        f"not {window.owner} (pid {window.pid}), so the input was not sent."
+    )
+
+
 def bring_to_front(window: Window, timeout_s: float = 1.5) -> None:
     """Make the window's app frontmost so input lands in it. Raises if it will not come."""
     if focused_pid() == window.pid:
@@ -125,7 +155,10 @@ def bring_to_front(window: Window, timeout_s: float = 1.5) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if focused_pid() == window.pid:
-            time.sleep(0.15)  # let the window server finish ordering the window in
+            # Focus moves before the window is ordered in, and a switch into or out of a
+            # fullscreen Space animates for about half a second. Clicks sent during that
+            # are dropped (seen in scripts/selftest.py), keys are not.
+            time.sleep(SWITCH_SETTLE_S)
             return
         time.sleep(0.05)
     raise BridgeError(

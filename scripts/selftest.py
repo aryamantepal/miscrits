@@ -74,7 +74,8 @@ def main() -> int:
 
     print(f"window received: {events}")
     hits = [e for e in events["mouse_down"] if e["in_target"]]
-    ok = len(events["mouse_down"]) == 1 and hits and events["keys"] == [SPACE_KEYCODE]
+    # Only check for our own key: real typing during the test also reaches the window.
+    ok = len(events["mouse_down"]) == 1 and hits and SPACE_KEYCODE in events["keys"]
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 
