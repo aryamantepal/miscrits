@@ -84,7 +84,7 @@ Every click and drag on the Miscrits window first goes through [`guard.py`](src/
 
 - the point is on a button that shows a price ("TRAIN for 5", "EVOLVE NOW for 18", "Attempt for 10", anything with "for <number>", "buy" or "purchase");
 - the point is on the currency **+** buttons or the shop (**Get Miscrits**);
-- the text near the point moved between two reads 0.15 s apart, as happens while a panel slides in.
+- the text near the point slid between two reads 0.15 s apart, as happens while a panel slides in, or the text under the point changed. Numbers that only count up in place, like a Level Up card's stats, don't count as movement.
 
 A refused click returns an error that starts with `Refused:`. The guard has no off switch. It doesn't cover keys, so an agent shouldn't press Return on a purchase dialog.
 
@@ -99,7 +99,7 @@ A refused click returns an error that starts with `Refused:`. The guard has no o
 - **Each step:** take a screenshot, read the text on it, name the screen (overworld, battle, capture card, win summary, train panel, ...), then act.
 - **Fixed rules handle the routine:** dialogs, the free **TRAIN NOW** flow, and finding search spots. For search spots, stump-coloured blobs are hovered until the tooltip reads "Search for Miscrit".
 - **The model picks battle moves:** a local [Ollama](https://ollama.com) model chooses the next move from a menu of the buttons on screen, using the damage each ability has done before. It never makes up coordinates. `--model none` uses a fixed rule instead: the ability with the best average damage.
-- **Capture rules are in code:** "capture" is on the menu only when the chance is at least `--capture-at` (default 80%) and you don't own the species yet.
+- **Capture rules are in code:** "capture" is on the menu only when the chance is at least `--capture-at` (default 80%) and you don't own the species yet. Until a scan has read your whole collection once, it captures nothing, since a species that seems new may be further down the list.
 - **It reads your collection first:** at the start of a run it opens Train and pages through the list with its ▼ button, noting every miscrit you own, its level, and which four are on the team. Then it goes back down the list and uses the free **TRAIN NOW** on every miscrit marked READY TO TRAIN. Bench miscrits can be ready without the Train button glowing.
 - **It remembers between runs:** owned species, damage by ability per enemy species, levels, quests completed and all-time totals go in `~/.screenbridge/miscrits.json` (`--state` moves it; `--state none` turns it off). Everything in it was read off the screen.
 
