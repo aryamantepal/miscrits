@@ -32,7 +32,7 @@ def _doctor(bridge: Bridge) -> int:
         url = workspace.URLForApplicationWithBundleIdentifier_(miscrits.BUNDLE_ID)
         report["game_installed_at"] = url.path() if url else None
     try:
-        report["window"] = bridge.window().as_dict()
+        report["window"] = bridge.window(activate=False).as_dict()
     except BridgeError as exc:
         report["window"] = None
         report["window_error"] = str(exc)
@@ -46,7 +46,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--window",
         default=default_window_name(),
-        help="app or window name to drive (default: $SCREENBRIDGE_WINDOW or %(default)s)",
+        help="app name to drive (default: $SCREENBRIDGE_WINDOW or %(default)s)",
+    )
+    parser.add_argument(
+        "--title", action="store_true", help="match --window against window titles instead"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -80,7 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    bridge = Bridge(args.window)
+    bridge = Bridge(args.window, "title" if args.title else "app")
     try:
         match args.command:
             case "doctor":

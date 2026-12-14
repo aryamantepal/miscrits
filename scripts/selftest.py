@@ -58,7 +58,7 @@ def main() -> int:
         log_path = Path(tmp) / "events.json"
         proc = subprocess.Popen([sys.executable, str(window_script), str(log_path)])
         try:
-            bridge = Bridge(TITLE)
+            bridge = Bridge(TITLE, by="title")
             wait_for_window(bridge)
             shot = bridge.screenshot()
             x, y = red_center(shot.png)

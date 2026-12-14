@@ -18,21 +18,24 @@ def test_matches_owner_name_case_insensitively():
     assert (window.bounds.x, window.bounds.y) == (10, 30)
 
 
-def test_matches_exact_title():
-    window = pick_window([info(3, "Godot", title="Miscrits")], "Miscrits")
-    assert window is not None and window.window_id == 3
+def test_titles_are_ignored_by_default():
+    # A terminal tab named after the project once won over the game.
+    windows = [info(3, "cmux", title="miscrits", w=1512, h=949), info(4, "Google Chrome", title="Miscrits")]
+    assert pick_window(windows, "Miscrits") is None
 
 
-def test_ignores_partial_title_matches_in_other_apps():
-    assert pick_window([info(4, "Google Chrome", title="Miscrits wiki")], "Miscrits") is None
+def test_matches_exact_title_when_asked():
+    windows = [info(5, "python3", title="screenbridge-selftest"), info(6, "Chrome", title="screenbridge-selftest wiki")]
+    window = pick_window(windows, "screenbridge-selftest", by="title")
+    assert window is not None and window.window_id == 5
 
 
 def test_ignores_overlays_and_small_windows():
-    windows = [info(5, "Miscrits", layer=25), info(6, "Miscrits", w=40, h=20)]
+    windows = [info(7, "Miscrits", layer=25), info(8, "Miscrits", w=40, h=20)]
     assert pick_window(windows, "Miscrits") is None
 
 
 def test_prefers_the_largest_window():
-    windows = [info(7, "Miscrits", w=400, h=300), info(8, "Miscrits", w=1280, h=720)]
+    windows = [info(9, "Miscrits", w=400, h=300), info(10, "Miscrits", w=1280, h=720)]
     window = pick_window(windows, "Miscrits")
-    assert window is not None and window.window_id == 8
+    assert window is not None and window.window_id == 10

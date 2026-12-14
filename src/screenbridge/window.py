@@ -3,7 +3,7 @@
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import AppKit
 import HIServices
@@ -14,6 +14,8 @@ from .errors import BridgeError
 
 MIN_SIDE_PT = 100  # ignore tooltips, menus and other small helper windows
 SWITCH_SETTLE_S = 0.8
+
+MatchBy = Literal["app", "title"]
 
 
 @dataclass(frozen=True)
@@ -34,12 +36,13 @@ class Window:
         }
 
 
-def pick_window(infos: Iterable[Mapping[str, Any]], name: str) -> Window | None:
-    """Pick the largest normal window whose owner app or title equals `name`.
+def pick_window(
+    infos: Iterable[Mapping[str, Any]], name: str, by: MatchBy = "app"
+) -> Window | None:
+    """Pick the largest normal window whose app name (or, with by="title", title) is `name`.
 
-    Matching is exact (case-insensitive) so a browser tab titled "Miscrits wiki"
-    never wins. Window titles are only visible with Screen Recording permission;
-    owner names are always visible.
+    Matching is exact and case-insensitive. It is by app name by default because titles
+    collide: a terminal tab named after the project ("miscrits") once won over the game.
     """
     wanted = name.casefold()
     best: Window | None = None
@@ -48,7 +51,7 @@ def pick_window(infos: Iterable[Mapping[str, Any]], name: str) -> Window | None:
             continue
         owner = str(info.get("kCGWindowOwnerName") or "")
         title = str(info.get("kCGWindowName") or "")
-        if wanted not in (owner.casefold(), title.casefold()):
+        if (owner if by == "app" else title).casefold() != wanted:
             continue
         raw = info.get("kCGWindowBounds") or {}
         bounds = Bounds(
@@ -82,22 +85,41 @@ def on_screen_windows() -> list[Mapping[str, Any]]:
     return list(Quartz.CGWindowListCopyWindowInfo(options, Quartz.kCGNullWindowID) or [])
 
 
-def find_window(name: str) -> Window:
-    window = pick_window(on_screen_windows(), name)
+def running_app(name: str) -> Any | None:
+    for app in AppKit.NSWorkspace.sharedWorkspace().runningApplications():
+        if (app.localizedName() or "").casefold() == name.casefold():
+            return app
+    return None
+
+
+def find_window(
+    name: str, by: MatchBy = "app", activate: bool = True, timeout_s: float = 3.0
+) -> Window:
+    """Find the window on screen. If its app runs but the window is not on screen (most
+    often a fullscreen game in another Space), bring the app forward first: macOS cannot
+    capture or click a window in a Space that is not showing."""
+    window = pick_window(on_screen_windows(), name, by)
     if window is not None:
         return window
-    running = [
-        app
-        for app in AppKit.NSWorkspace.sharedWorkspace().runningApplications()
-        if (app.localizedName() or "").casefold() == name.casefold()
-    ]
-    if running:
-        pid = running[0].processIdentifier()
-        raise BridgeError(
-            f"{name} is running (pid {pid}) but has no window on screen. "
-            "It may be minimized, hidden, or on another Space."
-        )
-    raise BridgeError(f"No window named {name!r} is on screen and no app named {name!r} is running.")
+    app = running_app(name) if by == "app" else None
+    if app is None:
+        kind = "app" if by == "app" else "window title"
+        raise BridgeError(f"No {kind} named {name!r} is on screen or running.")
+    pid = int(app.processIdentifier())
+    if not activate:
+        raise BridgeError(f"{name} is running (pid {pid}) but its window is not on screen.")
+    _activate(pid)
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        window = pick_window(on_screen_windows(), name, by)
+        if window is not None:
+            time.sleep(SWITCH_SETTLE_S)
+            return window
+        time.sleep(0.1)
+    raise BridgeError(
+        f"{name} is running (pid {pid}) but its window did not come on screen after "
+        f"activating it for {timeout_s:g}s. It may be minimized or hidden."
+    )
 
 
 def focused_pid() -> int | None:
@@ -143,15 +165,19 @@ def require_on_top(window: Window, point: tuple[float, float]) -> None:
     )
 
 
+def _activate(pid: int) -> None:
+    app = HIServices.AXUIElementCreateApplication(pid)
+    HIServices.AXUIElementSetAttributeValue(app, "AXFrontmost", True)
+    running = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    if running is not None:
+        running.activateWithOptions_(AppKit.NSApplicationActivateAllWindows)
+
+
 def bring_to_front(window: Window, timeout_s: float = 1.5) -> None:
     """Make the window's app frontmost so input lands in it. Raises if it will not come."""
     if focused_pid() == window.pid:
         return
-    app = HIServices.AXUIElementCreateApplication(window.pid)
-    HIServices.AXUIElementSetAttributeValue(app, "AXFrontmost", True)
-    running = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(window.pid)
-    if running is not None:
-        running.activateWithOptions_(AppKit.NSApplicationActivateAllWindows)
+    _activate(window.pid)
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if focused_pid() == window.pid:

@@ -9,7 +9,7 @@ from .capture import Capture, capture
 from .errors import BridgeError
 from .coords import image_scale, to_screen
 from .keys import parse_sequence
-from .window import Window, bring_to_front, find_window, require_on_top
+from .window import MatchBy, Window, bring_to_front, find_window, require_on_top
 
 
 def _now() -> str:
@@ -17,11 +17,12 @@ def _now() -> str:
 
 
 class Bridge:
-    def __init__(self, window_name: str):
+    def __init__(self, window_name: str, by: MatchBy = "app"):
         self.window_name = window_name
+        self.by: MatchBy = by
 
-    def window(self) -> Window:
-        return find_window(self.window_name)
+    def window(self, activate: bool = True) -> Window:
+        return find_window(self.window_name, self.by, activate)
 
     def screenshot(self) -> Capture:
         permissions.require_screen_recording()
