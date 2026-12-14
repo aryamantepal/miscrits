@@ -1,0 +1,30 @@
+{
+  "stopped": null,
+  "minutes": 2.1,
+  "battles": 2,
+  "wins": 2,
+  "captured": [
+    "Mech"
+  ],
+  "trained": 1,
+  "levels": [],
+  "quests": [],
+  "owned": 11,
+  "damage": [
+    {
+      "enemy": "Mech",
+      "ability": "MGHTY BASH",
+      "damage": 61
+    },
+    {
+      "enemy": "Stalkra",
+      "ability": "MGHTY BASH",
+      "damage": 66
+    },
+    {
+      "enemy": "Stalkra",
+      "ability": "MGHTY BASH",
+      "damage": 14
+    }
+  ]
+}

@@ -100,7 +100,7 @@ A refused click returns an error that starts with `Refused:`. The guard has no o
 - **Fixed rules handle the routine:** dialogs, the free **TRAIN NOW** flow, and finding search spots. For search spots, stump-coloured blobs are hovered until the tooltip reads "Search for Miscrit".
 - **The model picks battle moves:** a local [Ollama](https://ollama.com) model chooses the next move from a menu of the buttons on screen, using the damage each ability has done before. It never makes up coordinates. `--model none` uses a fixed rule instead: the ability with the best average damage.
 - **Capture rules are in code:** "capture" is on the menu only when the chance is at least `--capture-at` (default 80%) and you don't own the species yet.
-- **It reads your collection first:** at the start of a run it opens Train and scrolls the list to the end, noting every miscrit you own, its level, and which four are on the team.
+- **It reads your collection first:** at the start of a run it opens Train and pages through the list with its ▼ button, noting every miscrit you own, its level, and which four are on the team. Then it goes back down the list and uses the free **TRAIN NOW** on every miscrit marked READY TO TRAIN. Bench miscrits can be ready without the Train button glowing.
 - **It remembers between runs:** owned species, damage by ability per enemy species, levels, quests completed and all-time totals go in `~/.screenbridge/miscrits.json` (`--state` moves it; `--state none` turns it off). Everything in it was read off the screen.
 
 ```sh

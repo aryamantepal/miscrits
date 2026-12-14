@@ -173,8 +173,11 @@ def quest_text(screen: Screen) -> str | None:
     return " ".join(ln.text.strip() for ln in sorted(body, key=lambda ln: ln.y)) or None
 
 
-# Over the Train panel's list, for the scroll wheel; the list and the team it starts with.
-COLLECTION_LIST = (0.33, 0.5)
+# The Train panel's list: the team's 4 rows stay put, and the bench below them (sorted by
+# level, highest first) pages 6 rows at a time with these arrow buttons. The mouse wheel
+# and dragging do nothing there. The bench ends in "Capture more Miscrits!" filler rows.
+LIST_DOWN = (0.2245, 0.7765)
+LIST_UP = (0.2245, 0.4824)
 _LIST = (0.28, 0.2, 0.42, 0.8)
 TEAM_SIZE = 4
 _NOT_NAMES = ("xp", "filters", "ready", "choose", "my miscrits")
@@ -184,11 +187,11 @@ _NOT_NAMES = ("xp", "filters", "ready", "choose", "my miscrits")
 class Row:
     name: str | None  # None for an empty team slot ("Capture more Miscrits!")
     level: int | None
-    team: bool | None  # known only on the list's first page, where the team comes first
+    team: bool  # the first TEAM_SIZE rows, on every page
     line: Line
 
 
-def collection_rows(screen: Screen, top: bool) -> list[Row]:
+def collection_rows(screen: Screen) -> list[Row]:
     """The rows of the Train panel's list (the player's miscrits), top to bottom."""
     slots: list[tuple[Line, str | None]] = []
     for ln in screen.find_all(r".", _LIST):
@@ -200,9 +203,19 @@ def collection_rows(screen: Screen, top: bool) -> list[Row]:
             slots.append((ln, text))
     slots.sort(key=lambda slot: slot[0].y)
     return [
-        Row(name, _level_near(screen, ln), (i < TEAM_SIZE) if top else None, ln)
+        Row(name, _level_near(screen, ln), i < TEAM_SIZE, ln)
         for i, (ln, name) in enumerate(slots)
     ]
+
+
+def bench_page(rows: list[Row]) -> tuple:
+    """What the bench shows right now, to tell one page from the next."""
+    return tuple((r.name, r.level) for r in rows[TEAM_SIZE:])
+
+
+def list_ended(rows: list[Row]) -> bool:
+    """The bench's filler rows show up only on its last page."""
+    return any(r.name is None for r in rows[TEAM_SIZE:])
 
 
 def _level_near(screen: Screen, name: Line) -> int | None:

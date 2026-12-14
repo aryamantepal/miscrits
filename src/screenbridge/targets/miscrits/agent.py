@@ -59,9 +59,8 @@ SPOT_TRIES = 6  # candidates hovered per search attempt
 STEPS_PER_BATTLE = 60  # the default step limit; a battle took about 20 steps in the logs
 UNKNOWN_DISMISS_AFTER = 3  # unread screens in a row before trying their one plain button
 DISMISS = r"^(continue|okay|ok|close|got it|done)!?$"
-SCAN_NOTCHES = 3  # wheel notches per page of the collection list
-SCAN_SETTLE_S = 0.6
-SCAN_MAX_SCROLLS = 30
+PAGE_SETTLE_S = 0.3  # the list redraws at once; portraits load later, but OCR needs no picture
+LIST_MAX_PAGES = 30
 CARD = (0.22, 0.1, 0.78, 0.78)  # the Captured! card, as fractions of the screen
 
 
@@ -97,6 +96,9 @@ class Memory:
     quests: list[str] = field(default_factory=list)  # daily quests completed this run
     started: float = 0.0
     scanned: bool = False
+    sweep: bool = False  # page down the Train list, training each READY row on the way
+    page: int = 0  # Train list pages below the top
+    page_seen: tuple | None = None  # the bench before the last ▼ click
     unknown: int = 0  # unread screens in a row
     in_battle: bool = False
     capture_used: bool = False
@@ -398,7 +400,8 @@ class Agent:
         if cover:  # a card lies over the panel, whose text still shows through
             self.click_line(cover, cover.text)
             return
-        for row in S.collection_rows(screen, top=True):
+        rows = S.collection_rows(screen)
+        for row in rows:
             if row.name:
                 self.state.saw(row.name, row.level, row.team)
         if self.config.scan and not self.mem.scanned:
@@ -409,12 +412,33 @@ class Agent:
             if self.click_line(free, "TRAIN NOW (free)"):
                 self.mem.train_clicked = True
             return
-        rows = S.ready_rows(screen)
-        if rows:
-            self.click_line(rows[0], f"{rows[0].text} (ready to train)")
+        ready = S.ready_rows(screen)
+        if ready:  # re-read this page after each one: training re-sorts the list
+            self.click_line(ready[0], f"{ready[0].text} (ready to train)")
+            return
+        if self.mem.sweep and self._next_page(screen, rows):
             return
         self.mem.train_check = False
         self.click(*screen.at(*S.TRAIN_PANEL_CLOSE), "close Train panel")
+
+    def _next_page(self, screen: S.Screen, rows: list[S.Row]) -> bool:
+        """Page the bench down for the sweep. At the end, go back to the top and say so."""
+        mem = self.mem
+        shown = S.bench_page(rows)
+        if S.list_ended(rows) or shown == mem.page_seen or mem.page >= LIST_MAX_PAGES:
+            mem.sweep, mem.page_seen = False, None
+            self._page(screen, S.LIST_UP, mem.page)
+            mem.page = 0
+            return False
+        mem.page_seen = shown
+        mem.page += 1
+        self.click(*screen.at(*S.LIST_DOWN), f"next page of the list ({mem.page})")
+        return True
+
+    def _page(self, screen: S.Screen, arrow: tuple[float, float], times: int) -> None:
+        for _ in range(times if not self.config.dry_run else 0):
+            self.bridge.click(*screen.at(*arrow))
+            self.sleep(PAGE_SETTLE_S)
 
     def on_battle(self, screen: S.Screen, shot: Capture) -> None:
         if not self.mem.in_battle:
@@ -499,37 +523,38 @@ class Agent:
         self.wait("unknown screen")
 
     def _scan(self, screen: S.Screen) -> None:
-        """Scroll the Train panel's list to its end, noting every miscrit, then back up."""
+        """Page through the Train panel's list with its ▼ button, noting every miscrit, then
+        go back up. Training waits for the sweep that follows: it re-sorts the list by level,
+        which would make a scan skip a row. Bench miscrits can be READY with no glow on Train."""
         self.mem.scanned = True
-        x, y = screen.at(*S.COLLECTION_LIST)
-        seen = {r.name for r in S.collection_rows(screen, top=True) if r.name}
-        self.entry.update(action="scan collection", point=[round(x), round(y)])
-        scrolls, stale, moved = 0, 0, False
+        down = screen.at(*S.LIST_DOWN)
+        rows = S.collection_rows(screen)
+        seen = {r.name for r in rows if r.name}
+        ready = {ln.text for ln in S.ready_rows(screen)}
+        self.entry.update(action="scan collection", point=[round(down[0]), round(down[1])])
+        pages, shown, end = 0, S.bench_page(rows), S.list_ended(rows)
         try:
-            while not self.config.dry_run and scrolls < SCAN_MAX_SCROLLS and stale < 2:
-                self.bridge.scroll(x, y, SCAN_NOTCHES)
-                scrolls += 1
-                self.sleep(SCAN_SETTLE_S)
+            while not self.config.dry_run and not end and pages < LIST_MAX_PAGES:
+                self.bridge.click(*down)
+                pages += 1
+                self.sleep(PAGE_SETTLE_S)
                 shot = self.bridge.screenshot()
                 page = S.classify(self.read(shot.png), shot.width, shot.height)
                 if page.state != "train_panel":
                     break  # a card came up, or the panel closed
-                rows = [r for r in S.collection_rows(page, top=False) if r.name]
+                rows = S.collection_rows(page)
                 for row in rows:
-                    self.state.saw(row.name, row.level)
-                new = {r.name for r in rows} - seen
-                seen |= new
-                moved = moved or bool(new)
-                stale = 0 if new else stale + 1
-            # Undo only a scroll that moved the list. If the wheel turned out to scroll the
-            # other way, "back" would push it down instead, and the team rows would be mislabelled.
-            back = SCAN_NOTCHES * scrolls if moved else 0
-            while back > 0:
-                self.bridge.scroll(x, y, -min(back, 20))
-                back -= 20
+                    if row.name:
+                        self.state.saw(row.name, row.level, row.team)
+                        seen.add(row.name)
+                ready |= {ln.text for ln in S.ready_rows(page)}
+                end = S.list_ended(rows) or S.bench_page(rows) == shown
+                shown = S.bench_page(rows)
+            self._page(screen, S.LIST_UP, pages)
         except BridgeError as exc:
             self.entry["refused"] = str(exc)
-        self.entry["scan"] = {"names": len(seen), "scrolls": scrolls, "list_moved": moved}
+        self.mem.sweep = bool(ready)
+        self.entry["scan"] = {"names": len(seen), "pages": pages, "ready": sorted(ready)}
 
     # -- helpers ------------------------------------------------------------------------
 

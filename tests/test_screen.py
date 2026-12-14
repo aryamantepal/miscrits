@@ -36,7 +36,7 @@ def test_summary_name_line_is_found_for_redaction():
 
 
 def test_collection_rows_on_the_first_page():
-    rows = S.collection_rows(S.classify(*load_screen("train_select")), top=True)
+    rows = S.collection_rows(S.classify(*load_screen("train_select")))
     names = [r.name for r in rows]
     assert names[:5] == ["Afterburn", "Ancestrike", "Stalkra", "Aebex", "Dark Subterhuge"]
     assert "Blighted Dandylion" in names and "Filters" not in names
@@ -48,3 +48,8 @@ def test_level_up_quest_and_rating(screens):
     assert S.level_up(S.classify(*load_screen("level_up"))) == ("Stalkra", 2, False)
     assert S.quest_text(S.classify(*load_screen("quest"))) == "Capture 3 Miscrits from the Wild"
     assert S.captured_rating(S.classify(*load_screen("captured"))) == "A"
+
+
+def test_the_list_ends_at_its_filler_rows():
+    rows = S.collection_rows(S.classify(*load_screen("train_select")))
+    assert not S.list_ended(rows) and S.bench_page(rows)[0] == ("Dark Subterhuge", None)

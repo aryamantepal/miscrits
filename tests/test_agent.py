@@ -190,21 +190,58 @@ def test_damage_carries_over_and_drives_the_rules():
     assert bridge.clicks == [center("battle_turn", "MGHTY BASH")]
 
 
-def page(*names_at):
-    """A scrolled page of the Train panel list: (name, y) pairs, plus the panel heading."""
+TEAM = ["Afterburn", "Ancestrike", "Stalkra", "Aebex"]
+DOWN = (round(S.LIST_DOWN[0] * 1354), round(S.LIST_DOWN[1] * 850))
+UP = (round(S.LIST_UP[0] * 1354), round(S.LIST_UP[1] * 850))
+
+
+def panel(*bench, ready=(), fillers=0):
+    """A made-up Train panel: the team, then bench rows 47 px apart, then filler rows."""
     lines = [Line("Choose a Miscrit to Train", 344, 168, 170, 18)]
-    return lines + [Line(name, 404, y, 8 * len(name), 12) for name, y in names_at]
+    lines += [Line(name, 404, 196 + 47 * i, 8 * len(name), 12) for i, name in enumerate(TEAM)]
+    for i, name in enumerate(list(bench) + [None] * fillers):
+        y = 404 + 47 * i
+        if name is None:
+            lines.append(Line("Capture more Miscrits!", 360, y, 150, 14))
+            continue
+        lines.append(Line(name, 404, y, 8 * len(name), 12))
+        if name in ready:
+            lines.append(Line("READY TO TRAIN", 430, y + 22, 92, 12))
+    return lines
 
 
-def test_the_collection_scan_scrolls_to_the_end_and_back():
-    more = page(("Dandylion", 300), ("Nessy", 346), ("Rexie", 392))
+def test_the_collection_scan_pages_to_the_end_and_back():
+    page1 = panel("Dark Flamaroo", "Flintback", "Huffenpuff", "Hydroseal", "Prawnja", "Nero", ready={"Nero"})
+    page2 = panel("Nessy", "Rexie", fillers=4)
     state = State()
-    agent, bridge = make_agent(["train_select", more, more, more], model="none", state=state, scan=True, max_steps=1)
+    agent, bridge = make_agent(["train_select", page1, page2], model="none", state=state, scan=True, max_steps=1)
     agent.run()
-    assert bridge.scrolls == [3, 3, 3, -9]
-    assert {"Afterburn", "Blighted Dandylion", "Nessy", "Rexie"} <= set(state.owned)
-    assert agent.entry["scan"] == {"names": 12, "scrolls": 3, "list_moved": True}
-    assert agent.mem.scanned and bridge.clicks == []
+    assert bridge.clicks == [DOWN, DOWN, UP, UP]
+    assert {"Afterburn", "Blighted Dandylion", "Nero", "Rexie"} <= set(state.owned)
+    assert state.owned["Afterburn"]["team"] and not state.owned["Nero"]["team"]
+    assert agent.entry["scan"] == {"names": 18, "pages": 2, "ready": ["Aebex", "Nero"]}
+    assert agent.mem.sweep
+
+
+def test_a_page_that_repeats_ends_the_scan():
+    same = panel("Nessy", "Rexie", "Mech", "Vexie", "Whik", "Flue")
+    agent, bridge = make_agent([same, same, same], model="none", scan=True, max_steps=1)
+    agent.run()
+    assert bridge.clicks == [DOWN, UP]
+    assert agent.entry["scan"]["pages"] == 1 and not agent.mem.sweep
+
+
+def test_the_sweep_trains_ready_bench_rows_page_by_page():
+    first = panel("Dark Subterhuge", "Terrapig", "Queenie", "Wriggledon", "Dandylion", "Flintback")
+    second = panel("Prawnja", "Nero", "Defilio", ready={"Nero"}, fillers=3)
+    trained = panel("Nero", "Prawnja", "Defilio", fillers=3)  # trained: it moved, no longer READY
+    agent, bridge = make_agent([first, second, trained], model="none")
+    agent.mem.scanned, agent.mem.sweep = True, True
+    agent.run()
+    nero = next(ln for ln in second if ln.text == "Nero")
+    close = tuple(round(v) for v in (S.TRAIN_PANEL_CLOSE[0] * 1354, S.TRAIN_PANEL_CLOSE[1] * 850))
+    assert bridge.clicks == [DOWN, tuple(round(v) for v in nero.center), UP, close]
+    assert not agent.mem.sweep and agent.mem.page == 0
 
 
 def test_a_time_limit_stops_on_the_overworld():
@@ -266,11 +303,3 @@ def test_waiting_through_a_long_turn_is_not_a_stuck_loop():
     agent, bridge = make_agent(["battle_wait"] * 10, model="none")
     result = agent.run()
     assert result["stopped"] == "reached the step limit (10)"
-
-
-def test_a_list_that_never_moves_is_not_scrolled_back():
-    same = S.classify(*load_screen("train_select")).lines
-    agent, bridge = make_agent(["train_select", same, same], model="none", scan=True, max_steps=1)
-    agent.run()
-    assert bridge.scrolls == [3, 3]
-    assert agent.entry["scan"]["list_moved"] is False
