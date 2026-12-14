@@ -397,6 +397,9 @@ class Agent:
         self.mem.quest_check = False  # nothing to claim: the current chapter is still open
         self.click(*screen.at(*S.QUESTBOARD_CLOSE), "close the Questboard")
 
+    def on_spawn_list(self, screen: S.Screen, shot: Capture) -> None:
+        self._dismiss(screen, r"^close$", "Close")
+
     def on_chapter_complete(self, screen: S.Screen, shot: Capture) -> None:
         self._dismiss(screen, r"^continue$", "Continue")
 

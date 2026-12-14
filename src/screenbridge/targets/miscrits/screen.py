@@ -29,6 +29,8 @@ _STATES = [
     ("lose", [r"^(you lose|you lost|defeat|defeated)!?$"]),
     ("new_ability", [r"^new abilities!?$|has learned \d+ new"]),
     ("chapter_complete", [r"rewards have been added"]),
+    # The map icon's list of what spawns in this area today: a popup over the overworld.
+    ("spawn_list", [r"can be found today"]),
     ("questboard", [r"story quest"]),
     ("team_panel", [r"change the order of your party"]),
     ("train_panel", [r"choose a miscrit to train"]),

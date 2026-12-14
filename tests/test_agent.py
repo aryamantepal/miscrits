@@ -470,3 +470,9 @@ def test_an_unreadable_level_up_card_is_still_dismissed():
     agent.mem.train_clicked = True
     agent.run()
     assert bridge.clicks == [(678, 694)] and agent.mem.levels == []
+
+
+def test_the_spawn_list_popup_is_closed():
+    agent, bridge = make_agent(["spawn_list"], model="none")
+    agent.run()
+    assert bridge.clicks == [center("spawn_list", "Close")]
