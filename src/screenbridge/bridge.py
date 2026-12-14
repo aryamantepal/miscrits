@@ -1,0 +1,82 @@
+"""The capture and input operations, shared by the MCP server and the CLI."""
+
+import time
+from datetime import UTC, datetime
+from typing import Any
+
+from . import events, permissions
+from .capture import Capture, capture
+from .errors import BridgeError
+from .coords import image_scale, to_screen
+from .keys import parse_sequence
+from .window import Window, bring_to_front, find_window
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+class Bridge:
+    def __init__(self, window_name: str):
+        self.window_name = window_name
+
+    def window(self) -> Window:
+        return find_window(self.window_name)
+
+    def screenshot(self) -> Capture:
+        permissions.require_screen_recording()
+        return capture(self.window())
+
+    def _prepare(self) -> Window:
+        permissions.require_accessibility()
+        return self.window()
+
+    def _record(self, action: str, window: Window, **fields: Any) -> dict[str, Any]:
+        return {
+            "action": action,
+            **fields,
+            "window": window.as_dict(),
+            "image_px_per_point": round(image_scale(window.bounds.width, window.bounds.height), 4),
+            "timestamp": _now(),
+        }
+
+    def click(self, x: float, y: float, button: str = "left", count: int = 1) -> dict[str, Any]:
+        if count not in (1, 2, 3):
+            raise BridgeError(f"count must be 1, 2 or 3, got {count}")
+        window = self._prepare()
+        point = to_screen(x, y, window.bounds)
+        bring_to_front(window)
+        events.click(point, button, count)
+        return self._record(
+            "click", window, x=x, y=y, button=button, count=count, screen_point=point
+        )
+
+    def move(self, x: float, y: float) -> dict[str, Any]:
+        window = self._prepare()
+        point = to_screen(x, y, window.bounds)
+        bring_to_front(window)
+        events.move(point)
+        return self._record("move", window, x=x, y=y, screen_point=point)
+
+    def drag(
+        self, x1: float, y1: float, x2: float, y2: float, button: str = "left", duration_ms: int = 300
+    ) -> dict[str, Any]:
+        window = self._prepare()
+        start = to_screen(x1, y1, window.bounds)
+        end = to_screen(x2, y2, window.bounds)
+        bring_to_front(window)
+        events.drag(start, end, button, duration_ms / 1000)
+        return self._record(
+            "drag", window, start=[x1, y1], end=[x2, y2], button=button,
+            duration_ms=duration_ms, screen_start=start, screen_end=end,
+        )  # fmt: skip
+
+    def key(self, keys: list[str], interval_ms: int = 80) -> dict[str, Any]:
+        combos = parse_sequence(keys)
+        window = self._prepare()
+        bring_to_front(window)
+        for i, combo in enumerate(combos):
+            if i:
+                time.sleep(interval_ms / 1000)
+            events.press(combo)
+        return self._record("key", window, keys=keys, interval_ms=interval_ms)

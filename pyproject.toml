@@ -1,0 +1,28 @@
+[project]
+name = "screenbridge"
+version = "0.1.0"
+description = "MCP server for screenshots and mouse/keyboard input to one macOS window (Miscrits)"
+readme = "README.md"
+authors = [
+    { name = "aryamantepal", email = "aryamandora@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "mcp>=1.20",
+    "pillow>=13.0.0",
+    "pyobjc-framework-applicationservices>=13.1",
+    "pyobjc-framework-cocoa>=13.1",
+    "pyobjc-framework-quartz>=13.1",
+]
+
+[project.scripts]
+screenbridge = "screenbridge:main"
+
+[build-system]
+requires = ["uv_build>=0.11.28,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
