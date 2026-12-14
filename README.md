@@ -72,3 +72,7 @@ uv run python scripts/mcp_call.py list # starts the server over stdio and lists 
 ```
 
 `scripts/mcp_call.py` calls one tool through the real stdio MCP path and can log each call into a run folder. Logged game runs use it; see [`runs/`](runs/).
+
+## Playing
+
+[`docs/controls.md`](docs/controls.md) lists the game controls found through the bridge (walking, searching, battles, capture), each with the screenshots that show it.

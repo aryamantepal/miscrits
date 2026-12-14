@@ -1,0 +1,43 @@
+# Miscrits controls, as observed through screenbridge
+
+Every row comes from the logged run [`runs/2026-12-14T0640Z-controls`](../runs/2026-12-14T0640Z-controls/log.md), on Miscrits 2.43.0 (macOS, fullscreen, 1512×949 pt window). Screenshot names are files in that folder, and coordinates are in its 1354×850 screenshot pixels. Anything not listed here wasn't tested.
+
+## World (overworld)
+
+| Control | What it does | Evidence |
+|---|---|---|
+| Click the ground | The player walks there. The camera follows, so the player stays near the screen center (about 690, 360) and the world scrolls. | `04.png` → `05.png` |
+| `W` `A` `S` `D` (tapped) | Moves the player. Five `d` taps moved about 100 px right. | `06.png` → `07.png` |
+| Arrow keys (tapped) | Nothing. | `05.png` → `06.png` |
+| `Escape` | **Exits macOS fullscreen** (the game becomes a 576×352 pt window). It does *not* close in-game dialogs. Restore fullscreen with the green window button. | `01.png` → `02.png` → `03.png` |
+| Hover an object | Search spots show a **"Search for Miscrit"** tooltip. Other scenery shows nothing. Both plain stumps and stumps with an axe are search spots; the grey rock tested was not. | `08.png`, `18.png`, `19.png`, `20.png` |
+| Click a search spot | The player walks to it, a loading splash appears, then a **battle** starts with a wild miscrit. | `09.png` → `10.png`, `21.png` |
+| A dialog's **X** | Closes it (Train panel, capture dialog). | `03.png` → `04.png`, `14.png` → `15.png` |
+| **Train** (team bar) | Opens "Choose a Miscrit to Train". The **TRAIN for 5** button inside spends currency. | first run, `runs/2026-12-14T0628Z` |
+| Idle disconnect | The game shows "Server Disconnected. Click to Connect again." **Retry** reconnects. | `00.png` → `01.png` |
+
+## Battle
+
+| Control | What it does | Evidence |
+|---|---|---|
+| Hover an ability | Shows its card: attack power, accuracy, description, enchant bonus. | `11.png` |
+| Click an ability | Uses it. One full turn resolves (your move, then the enemy's) and "It's your turn!" returns. | `10.png` → `12.png` |
+| **Capture!** (top center, shows a %) | **One free attempt per battle**, and it uses your turn. The chance rises as the wild miscrit's HP falls (Warrian: 28% at full HP, 80% at 49/102; Stalkra: 33% → 75% at 57/99). A failure shows no message by the next screenshot. Clicking again opens "already used your capture attempt… **Attempt for 10**" (paid; close it with X). | `12.png` → `13.png` → `14.png`, `22.png` → `23.png` |
+| Successful capture | A **"Captured!"** card with name, rating (Stalkra B+), six stats, a rename pencil, and **Keep** / **Release**. **Keep** ends the battle as a win. The new miscrit joins the team at **level 1** (the wild one was level 23). | `23.png` → `24.png` → `25.png` |
+| Knock-out | When the wild miscrit's HP reaches 0, a **"You Win!"** summary shows XP and gold. **Continue** returns to the world. | `16.png` → `17.png` |
+| Not tested | **Items** tab, the run button (bottom left), the team switcher (left), the ability page arrows, relic slots. | |
+
+## Rewards seen
+
+| Battle | Outcome | XP to *each* team miscrit | Gold |
+|---|---|---|---|
+| Warrian (level 22) | knocked out | +63 (Ancestrike too, though it never fought) | +56 |
+| Stalkra (level 23) | captured | +33 | +54 |
+
+## For an agent driving the game
+
+- Use click-to-move or WASD, never the arrow keys, and never `Escape`.
+- Find search spots by hovering and reading the tooltip. A whole-image diff doesn't work: ambient animation changes nearly every region between frames.
+- Wait about 10 s after clicking a search spot (walk, splash, battle intro), about 6 s after an ability, and about 2.5 s after Capture.
+- Lower HP before capturing, because there is only one free attempt per battle.
+- Never press any button with a price: **TRAIN for N**, **Attempt for N**, or a **+** next to a currency.
