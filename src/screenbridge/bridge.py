@@ -1,6 +1,7 @@
 """The capture and input operations, shared by the MCP server and the CLI."""
 
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,10 +25,23 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
+# Called as guard(shoot, x, y) before a click or drag lands at x,y (screenshot pixels).
+# shoot() captures the window; the guard raises BridgeError to stop the input.
+Guard = Callable[[Callable[[], Capture], float, float], None]
+
+
 class Bridge:
-    def __init__(self, window_name: str, by: MatchBy = "app"):
+    def __init__(self, window_name: str, by: MatchBy = "app", guard: Guard | None = None):
         self.window_name = window_name
         self.by: MatchBy = by
+        self.guard = guard
+
+    def _guard(self, window: Window, *points: tuple[float, float]) -> None:
+        if self.guard is None:
+            return
+        permissions.require_screen_recording()
+        for x, y in points:
+            self.guard(lambda: capture(window), x, y)
 
     def window(self, activate: bool = True) -> Window:
         return find_window(self.window_name, self.by, activate)
@@ -55,6 +69,7 @@ class Bridge:
         window = self._prepare()
         point = to_screen(x, y, window.bounds)
         bring_to_front(window)
+        self._guard(window, (x, y))
         require_on_top(window, point)
         events.click(point, button, count)
         return self._record(
@@ -77,6 +92,7 @@ class Bridge:
         start = to_screen(x1, y1, window.bounds)
         end = to_screen(x2, y2, window.bounds)
         bring_to_front(window)
+        self._guard(window, (x1, y1), (x2, y2))
         require_on_top(window, start)
         require_on_top(window, end)
         events.drag(start, end, button, duration_ms / 1000)

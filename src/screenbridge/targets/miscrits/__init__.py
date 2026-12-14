@@ -1,7 +1,8 @@
 """GAME-SPECIFIC: Miscrits: World of Creatures (Steam, Godot, native macOS).
 
-This is the only game-specific code in the bridge. Everything else works on any window
-found by name, so if this file stays this small, one general screen-and-input MCP is enough.
+The bridge itself works on any window. This package holds what is specific to the game:
+the window name, the paid-button guard every click goes through, how to read its screens,
+and the local agent that plays it.
 """
 
 WINDOW_NAME = "Miscrits"  # the app's process and window owner name

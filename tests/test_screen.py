@@ -1,0 +1,35 @@
+import pytest
+
+from conftest import load_screen
+from screenbridge.ocr import Line
+from screenbridge.targets.miscrits import screen as S
+
+
+@pytest.mark.parametrize("name, state", [
+    ("overworld", "overworld"), ("battle_turn", "battle_turn"), ("battle_wait", "battle"),
+    ("captured", "captured"), ("win", "win"), ("quest", "quest"), ("train_paid", "train_panel"),
+    ("train_free", "train_panel"), ("level_up", "level_up"), ("loading", "loading"),
+    ("new_ability", "new_ability"),
+])  # fmt: skip
+def test_real_screens_are_named(name, state):
+    assert S.classify(*load_screen(name)).state == state
+
+
+def test_battle_facts():
+    b = S.battle(S.classify(*load_screen("battle_turn")))
+    assert (b["enemy"], b["enemy_hp"], b["mine"], b["my_hp"]) == ("Mech", (29, 92), "Afterburn", (166, 168))
+    assert b["capture_chance"] == 99
+    assert len(b["abilities"]) == 4 and b["abilities"][2].text == "BRIMSTONE"
+
+
+def test_train_panel_rows_and_captured_name():
+    assert [ln.text for ln in S.ready_rows(S.classify(*load_screen("train_select")))] == ["Aebex"]
+    assert S.ready_rows(S.classify(*load_screen("train_paid"))) == []
+    assert S.captured_name(S.classify(*load_screen("captured"))) == "Mech"
+
+
+def test_summary_name_line_is_found_for_redaction():
+    lines = [Line("You Win!", 398, 194, 86, 18), Line("Summary:", 630, 230, 94, 18),
+             Line("someplayer", 480, 272, 60, 16), Line("+18xp", 442, 314, 56, 18)]  # fmt: skip
+    screen = S.classify(lines, 1354, 850)
+    assert [ln.text for ln in S.summary_name_lines(screen)] == ["someplayer"]

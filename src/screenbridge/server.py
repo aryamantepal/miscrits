@@ -12,6 +12,7 @@ from mcp_types import TextContent, ToolAnnotations
 from . import permissions
 from .bridge import Bridge
 from .errors import BridgeError
+from .targets import guard_for
 from .window import MatchBy
 
 Button = Literal["left", "right"]
@@ -38,6 +39,12 @@ def build_server(bridge: Bridge) -> MCPServer:
             "Take a screenshot first: click, move and drag take x,y in that screenshot's "
             "pixels, origin at the top left of the window. Input brings the window to the "
             "front and moves the real cursor."
+            + (
+                " Clicks on anything that shows a price, and on the currency and shop "
+                "buttons, are refused."
+                if getattr(bridge, "guard", None)
+                else ""
+            )
         ),
     )
     action = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=False)
@@ -83,4 +90,6 @@ def build_server(bridge: Bridge) -> MCPServer:
 def serve(window_name: str, by: MatchBy = "app") -> None:
     status = permissions.status()
     print(f"screenbridge: {by}={window_name!r} permissions={status}", file=sys.stderr)
-    build_server(Bridge(window_name, by)).run("stdio")
+    guard = guard_for(window_name)
+    print(f"screenbridge: paid-button guard {'on' if guard else 'off'}", file=sys.stderr)
+    build_server(Bridge(window_name, by, guard)).run("stdio")

@@ -1,0 +1,482 @@
+"""GAME-SPECIFIC: a local agent that plays Miscrits through the bridge.
+
+Each step: screenshot, read the text on screen, name the screen, act. Dialogs and menus
+are handled by fixed rules. Battle moves come from a local Ollama model, which picks one
+id from a menu of the buttons that are on screen, so it never invents coordinates. Every
+click still passes through the paid-button guard in guard.py.
+
+    screenbridge play --battles 3                 # qwen3:8b, reads the screen as text
+    screenbridge play --model qwen3.8:27b-mlx --vision
+    screenbridge play --model none                # rules only, no model
+"""
+
+import difflib
+import json
+import random
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageDraw
+
+from ... import ollama
+from ...bridge import Bridge
+from ...capture import Capture
+from ...errors import BridgeError
+from ...ocr import Line, recognize
+from . import screen as S
+from . import spots
+
+SYSTEM = """You choose the next move in a Miscrits battle (a creature-catching game).
+You get the battle state as JSON and a menu of moves. Reply with JSON:
+{"action": <one id from the menu>, "reason": <one short sentence>}.
+
+Goals:
+- If "capture" is in the menu, choose it: it is only offered when the chance is high
+  and the species is new this run.
+- Otherwise pick the ability that did the most damage to this enemy in damage_history,
+  or to any enemy if there is no history for it. Try an untried ability when every
+  tried one did little damage (under 15).
+"""
+
+SETTLE_S = 1.0  # after an action, before the next screenshot
+HOVER_S = 0.45  # for the search tooltip to appear
+SEARCH_TIMEOUT_S = 6.0  # a search spot that starts no battle by then is on cooldown
+TURN_TIMEOUT_S = 8.0  # wait this long for a clicked move to play out
+MAX_IDLE = 25  # consecutive unknown or loading screens before giving up
+MAX_REPEAT = 6  # the same action on the same screen this many times in a row: stuck
+SPOT_TRIES = 6  # candidates hovered per search attempt
+
+
+@dataclass
+class Config:
+    model: str = "qwen3:8b"
+    vision: bool = False
+    battles: int = 3
+    max_steps: int = 400
+    capture: bool = True
+    capture_at: int = 80
+    dry_run: bool = False
+    run_dir: Path | None = None
+
+
+@dataclass
+class Memory:
+    battles: int = 0
+    wins: int = 0
+    trained: int = 0
+    captured: list[str] = field(default_factory=list)
+    owned: set[str] = field(default_factory=set)  # names seen in the Train panel list
+    in_battle: bool = False
+    capture_used: bool = False
+    train_check: bool = False
+    last_move: dict | None = None
+    damage: list[dict] = field(default_factory=list)
+    abilities: list[str] = field(default_factory=list)
+    cold: list[tuple[float, float]] = field(default_factory=list)
+    search: tuple[float, float, float] | None = None
+    moved_at: float | None = None  # when the last battle move was clicked
+    turn_passed: bool = True  # the screen left "It's your turn!" since that click
+    idle: int = 0
+    repeat: tuple[str, int] = ("", 0)  # (state + action + point, times in a row)
+    train_clicked: bool = False
+    stop: str | None = None
+
+
+def menu_schema(ids: list[str]) -> dict:
+    return {
+        "type": "object",
+        "properties": {"action": {"type": "string", "enum": ids}, "reason": {"type": "string"}},
+        "required": ["action", "reason"],
+    }
+
+
+class RunLog:
+    """runs/<timestamp>-agent/: steps.jsonl plus a small JPEG per step."""
+
+    def __init__(self, root: Path | None):
+        self.root = root
+        if root:
+            root.mkdir(parents=True, exist_ok=True)
+
+    def write(self, step: int, shot: Capture, screen: S.Screen, entry: dict) -> None:
+        if not self.root:
+            return
+        hidden = S.summary_name_lines(screen) if screen.state == "win" else []
+        with Image.open(BytesIO(shot.png)) as im:
+            im = im.convert("RGB")
+            draw = ImageDraw.Draw(im)
+            for ln in hidden:
+                draw.rectangle([ln.x - 4, ln.y - 4, ln.x + ln.w + 4, ln.y + ln.h + 4], fill="black")
+            im.thumbnail((im.width // 2, im.height // 2))
+            im.save(self.root / f"{step:04d}.jpg", quality=60)
+        record = {
+            "step": step,
+            "time": datetime.now(UTC).isoformat(timespec="milliseconds"),
+            "state": screen.state,
+            "text": [ln.as_dict() for ln in screen.lines if ln not in hidden],
+            **entry,
+        }
+        with (self.root / "steps.jsonl").open("a") as f:
+            f.write(json.dumps(record) + "\n")
+
+
+class Agent:
+    def __init__(
+        self,
+        bridge: Bridge,
+        config: Config,
+        read: Callable[[bytes], list[Line]] = recognize,
+        ask: Callable[..., dict] = ollama.chat_json,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        say: Callable[[str], None] = print,
+    ):
+        self.bridge = bridge
+        self.config = config
+        self.read = read
+        self.ask = ask
+        self.sleep = sleep
+        self.clock = clock
+        self.say = say
+        self.mem = Memory()
+        self.log = RunLog(config.run_dir)
+        self.entry: dict = {}
+
+    # -- loop ---------------------------------------------------------------------------
+
+    def run(self) -> dict:
+        for step in range(1, self.config.max_steps + 1):
+            self.entry = {}
+            shot = self.bridge.screenshot()
+            screen = S.classify(self.read(shot.png), shot.width, shot.height)
+            self.mem.idle = self.mem.idle + 1 if screen.state in ("unknown", "loading") else 0
+            getattr(self, f"on_{screen.state}")(screen, shot)
+            self.log.write(step, shot, screen, self.entry)
+            self.say(f"{step:4d} {screen.state:12s} {self.entry.get('action', 'wait')}")
+            if self.mem.idle > MAX_IDLE:
+                self.mem.stop = f"stuck: {MAX_IDLE} screens in a row it could not read"
+            self._check_progress(screen)
+            if self.mem.stop:
+                break
+            self.sleep(SETTLE_S)
+        else:
+            self.mem.stop = f"reached --max-steps {self.config.max_steps}"
+        return self.summary()
+
+    def summary(self) -> dict:
+        m = self.mem
+        return {
+            "stopped": m.stop, "battles": m.battles, "wins": m.wins,
+            "captured": m.captured, "trained": m.trained, "damage": m.damage,
+        }  # fmt: skip
+
+    def _check_progress(self, screen: S.Screen) -> None:
+        # Only input counts: waiting through a long load or turn is progress-neutral,
+        # and MAX_IDLE and SEARCH_TIMEOUT_S already bound it.
+        if self.entry.get("action", "wait") == "wait":
+            return
+        key = f"{screen.state} {self.entry['action']} {self.entry.get('point')}"
+        last, count = self.mem.repeat
+        count = count + 1 if key == last else 1
+        self.mem.repeat = (key, count)
+        if count >= MAX_REPEAT:
+            self.mem.stop = f"no progress: {key!r} {count} times in a row"
+
+    # -- actions ------------------------------------------------------------------------
+
+    def click(self, x: float, y: float, what: str) -> bool:
+        self.entry.update(action=f"click {what}", point=[round(x), round(y)])
+        if self.config.dry_run:
+            return True
+        try:
+            self.bridge.click(x, y)
+            return True
+        except BridgeError as exc:  # the guard refused, or another app is on top
+            self.entry["refused"] = str(exc)
+            self.say(f"     refused: {exc}")
+            return False
+
+    def click_line(self, line: Line, what: str | None = None) -> bool:
+        return self.click(*line.center, what or repr(line.text))
+
+    def wait(self, why: str) -> None:
+        self.entry.update(action="wait", why=why)
+
+    # -- screens ------------------------------------------------------------------------
+
+    def _dismiss(self, screen: S.Screen, pattern: str, what: str) -> None:
+        button = screen.find(pattern)
+        if button:
+            self.click_line(button, what)
+        else:
+            self.wait(f"no {what} button yet")
+
+    def on_disconnected(self, screen: S.Screen, shot: Capture) -> None:
+        self._dismiss(screen, r"^retry$", "Retry")
+
+    def on_level_up(self, screen: S.Screen, shot: Capture) -> None:
+        if self.mem.train_clicked:
+            self.mem.trained += 1
+            self.mem.train_clicked = False
+        self._dismiss(screen, r"^continue$", "Continue")
+
+    def on_new_ability(self, screen: S.Screen, shot: Capture) -> None:
+        # The card also says "Click an Ability to Enchant": leave the abilities alone.
+        self._dismiss(screen, r"^continue$", "Continue")
+
+    def on_quest(self, screen: S.Screen, shot: Capture) -> None:
+        self._dismiss(screen, r"^okay$|^ok$", "Okay")
+
+    def on_captured(self, screen: S.Screen, shot: Capture) -> None:
+        name = S.captured_name(screen)
+        if name and name not in self.mem.captured:
+            self.mem.captured.append(name)
+        self._dismiss(screen, r"^keep$", "Keep")
+
+    def on_capture_used(self, screen: S.Screen, shot: Capture) -> None:
+        self.mem.stop = "the paid capture-retry dialog is open; close it by hand"
+        self.wait(self.mem.stop)
+
+    def on_win(self, screen: S.Screen, shot: Capture) -> None:
+        if self.mem.in_battle:
+            self.mem.in_battle = False
+            self.mem.battles += 1
+            self.mem.wins += 1
+            self.mem.train_check = True
+            self._record_damage(None)
+        self._dismiss(screen, r"^continue$", "Continue")
+
+    def on_lose(self, screen: S.Screen, shot: Capture) -> None:
+        self.mem.in_battle = False
+        self.mem.battles += 1
+        self.mem.stop = "lost a battle; heal the team before running again"
+        self._dismiss(screen, r"^continue$", "Continue")
+
+    def on_train_panel(self, screen: S.Screen, shot: Capture) -> None:
+        self.mem.owned.update(S.owned_names(screen))
+        cover = screen.find(r"^continue$|^okay$")
+        if cover:  # a card lies over the panel, whose text still shows through
+            self.click_line(cover, cover.text)
+            return
+        free = screen.find(r"^train now$")
+        if free:
+            if self.click_line(free, "TRAIN NOW (free)"):
+                self.mem.train_clicked = True
+            return
+        rows = S.ready_rows(screen)
+        if rows:
+            self.click_line(rows[0], f"{rows[0].text} (ready to train)")
+            return
+        self.mem.train_check = False
+        self.click(*screen.at(*S.TRAIN_PANEL_CLOSE), "close Train panel")
+
+    def on_battle(self, screen: S.Screen, shot: Capture) -> None:
+        if not self.mem.in_battle:
+            self._start_battle()
+        self.mem.turn_passed = True
+        self.wait("opponent's turn or animation")
+
+    def on_battle_turn(self, screen: S.Screen, shot: Capture) -> None:
+        if not self.mem.in_battle:
+            self._start_battle()
+        mem = self.mem
+        if not mem.turn_passed and mem.moved_at and self.clock() - mem.moved_at < TURN_TIMEOUT_S:
+            self.wait("the last move is still playing out")
+            return
+        b = S.battle(screen)
+        self._record_damage(b)
+        abilities = {self._ability(ln.text): ln for ln in b["abilities"]}
+        menu = [{"id": f"ability:{name}", "does": f"use {name}"} for name in abilities]
+        if self._may_capture(b):
+            menu.append({"id": "capture", "does": f"free capture attempt, {b['capture_chance']}% chance"})
+        if not menu:
+            self.wait("no ability buttons read")
+            return
+        state = {
+            "enemy": b["enemy"], "enemy_hp": b["enemy_hp"], "my_miscrit": b["mine"], "my_hp": b["my_hp"],
+            "capture_chance": b["capture_chance"], "capture_at": self.config.capture_at,
+            "captured_this_run": self.mem.captured, "damage_history": self.mem.damage[-12:],
+            "already_owned": b["enemy"] in self.mem.owned,
+        }  # fmt: skip
+        choice, reason, source = self.decide(state, menu, shot)
+        self.entry.update(decision={"choice": choice, "reason": reason, "by": source, "state": state})
+        if choice == "capture":
+            if self.click_line(b["capture"], "Capture!"):
+                self.mem.capture_used = True
+                self.mem.last_move = None
+                self._moved()
+            return
+        name = choice.removeprefix("ability:")
+        if self.click_line(abilities[name], name):
+            self.mem.last_move = {"enemy": b["enemy"], "ability": name, "hp_before": b["enemy_hp"]}
+            self._moved()
+
+    def on_overworld(self, screen: S.Screen, shot: Capture) -> None:
+        mem = self.mem
+        mem.in_battle = False
+        if mem.train_check:
+            button = screen.find(r"^train$", (0.3, 0.0, 0.6, 0.1))
+            if button:
+                self.click_line(button, "Train")
+                return
+            mem.train_check = False
+        if mem.battles >= self.config.battles:
+            mem.stop = f"done: {mem.battles} battles"
+            self.wait(mem.stop)
+            return
+        if mem.search:
+            x, y, t = mem.search
+            if self.clock() - t < SEARCH_TIMEOUT_S:
+                self.wait("walking to the search spot")
+                return
+            mem.cold.append((x, y))  # no battle started: that spot is on cooldown
+            mem.search = None
+        self._search(screen, shot)
+
+    def on_loading(self, screen: S.Screen, shot: Capture) -> None:
+        self.wait("loading")
+
+    def on_unknown(self, screen: S.Screen, shot: Capture) -> None:
+        self.wait("unknown screen")
+
+    # -- helpers ------------------------------------------------------------------------
+
+    def _may_capture(self, b: dict) -> bool:
+        """The capture rules live here, not in the prompt: a small model ignored them."""
+        return (
+            self.config.capture
+            and b["capture"] is not None
+            and not self.mem.capture_used
+            and (b["capture_chance"] or 0) >= self.config.capture_at
+            and b["enemy"] not in self.mem.captured
+            and b["enemy"] not in self.mem.owned
+        )
+
+    def _moved(self) -> None:
+        self.mem.moved_at = self.clock()
+        self.mem.turn_passed = False
+
+    def _start_battle(self) -> None:
+        self.mem.in_battle = True
+        self.mem.capture_used = False
+        self.mem.last_move = None
+        self.mem.search = None
+        self.mem.cold = []
+        self.mem.moved_at = None
+        self.mem.turn_passed = True
+
+    def _ability(self, text: str) -> str:
+        """One name per ability, though the OCR reads MIGHTY BASH as MGHTY BASH at times."""
+        name = " ".join(text.upper().split())
+        match = difflib.get_close_matches(name, self.mem.abilities, n=1, cutoff=0.8)
+        if match:
+            return match[0]
+        self.mem.abilities.append(name)
+        return name
+
+    def _record_damage(self, b: dict | None) -> None:
+        move = self.mem.last_move
+        if not move or not move["hp_before"]:
+            return
+        if b is None:  # the battle ended: the last move knocked the enemy out
+            after = 0
+        elif b["enemy_hp"] and b["enemy"] == move["enemy"]:
+            after = b["enemy_hp"][0]
+        else:
+            return
+        self.mem.damage.append(
+            {"enemy": move["enemy"], "ability": move["ability"], "damage": move["hp_before"][0] - after}
+        )
+        self.mem.last_move = None
+
+    def default_choice(self, state: dict, menu: list[dict]) -> str:
+        ids = [m["id"] for m in menu]
+        if "capture" in ids:
+            return "capture"
+        abilities = [i for i in ids if i.startswith("ability:")]
+
+        def avg(name: str, enemy: str | None) -> float | None:
+            hits = [d["damage"] for d in self.mem.damage
+                    if d["ability"] == name and (enemy is None or d["enemy"] == enemy)]  # fmt: skip
+            return sum(hits) / len(hits) if hits else None
+
+        for enemy in (state["enemy"], None):
+            scored = [(avg(i.removeprefix("ability:"), enemy), i) for i in abilities]
+            scored = [(s, i) for s, i in scored if s is not None]
+            if scored:
+                return max(scored)[1]
+        return abilities[0] if abilities else ids[0]
+
+    def decide(self, state: dict, menu: list[dict], shot: Capture) -> tuple[str, str, str]:
+        fallback = self.default_choice(state, menu)
+        if self.config.model == "none":
+            return fallback, "rules only (--model none)", "rules"
+        ids = [m["id"] for m in menu]
+        try:
+            reply = self.ask(
+                self.config.model,
+                SYSTEM,
+                json.dumps({"state": state, "menu": menu}),
+                menu_schema(ids),
+                images=[shot.png] if self.config.vision else None,
+            )
+        except ollama.OllamaError as exc:
+            return fallback, f"model failed ({exc}); used the rules", "rules"
+        action = reply.get("action") if isinstance(reply, dict) else None
+        if action not in ids:
+            return fallback, f"model chose {action!r}, not on the menu; used the rules", "rules"
+        return action, str(reply.get("reason", ""))[:200], self.config.model
+
+    def _search(self, screen: S.Screen, shot: Capture) -> None:
+        player = screen.at(*S.PLAYER)
+        found = [
+            c for c in spots.candidates(shot.png, player)
+            if (c[0] - player[0]) ** 2 + (c[1] - player[1]) ** 2 > 50**2
+            and all((c[0] - x) ** 2 + (c[1] - y) ** 2 > 30**2 for x, y in self.mem.cold)
+        ]  # fmt: skip
+        hovered = []
+        for x, y in found[:SPOT_TRIES]:
+            hovered.append([round(x), round(y)])
+            if self.config.dry_run:
+                continue
+            self.bridge.move(x, y)
+            self.sleep(HOVER_S)
+            after = self.bridge.screenshot()
+            tips = [ln for ln in self.read(after.png) if "search for miscrit" in ln.text.lower()]
+            if any(abs(t.center[0] - x) < 200 and abs(t.center[1] - y) < 120 for t in tips):
+                self.entry["hovered"] = hovered
+                if self.click(x, y, "search spot"):
+                    self.mem.search = (x, y, self.clock())
+                return
+        self.entry["hovered"] = hovered
+        self.mem.cold = []  # the view is about to change
+        key = random.choice("wasd")
+        self.entry.update(action=f"explore: {key} x6", why="no search spot found nearby")
+        if not self.config.dry_run:
+            self.bridge.key([key] * 6, interval_ms=120)
+
+
+def default_run_dir() -> Path:
+    stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H%MZ")
+    return Path("runs") / f"{stamp}-agent"
+
+
+def play(bridge: Bridge, config: Config) -> dict[str, Any]:
+    agent = Agent(bridge, config)
+    try:
+        agent.run()
+    except KeyboardInterrupt:
+        agent.mem.stop = "interrupted"
+    except BridgeError as exc:
+        agent.mem.stop = f"error: {exc}"
+    finally:
+        result = agent.summary()
+        if config.run_dir:
+            config.run_dir.mkdir(parents=True, exist_ok=True)
+            (config.run_dir / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
+    return result

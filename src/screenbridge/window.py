@@ -116,9 +116,13 @@ def find_window(
             time.sleep(SWITCH_SETTLE_S)
             return window
         time.sleep(0.1)
+    front = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+    front_name = front.localizedName() if front else "another app"
     raise BridgeError(
         f"{name} is running (pid {pid}) but its window did not come on screen after "
-        f"activating it for {timeout_s:g}s. It may be minimized or hidden."
+        f"activating it for {timeout_s:g}s. It may be minimized or hidden, or macOS kept "
+        f"{front_name} in front (it can refuse a background switch): click the game once, "
+        "then try again."
     )
 
 
