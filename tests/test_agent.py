@@ -8,7 +8,8 @@ from screenbridge.errors import BridgeError
 from screenbridge.ocr import Line
 from screenbridge.ollama import OllamaError
 from screenbridge.targets.miscrits import screen as S
-from screenbridge.targets.miscrits.agent import Agent, Config, RunLog
+from screenbridge.targets.miscrits.agent import Agent, Config
+from screenbridge.targets.miscrits.runlog import RunLog
 from screenbridge.targets.miscrits.state import State
 
 
@@ -158,7 +159,9 @@ def test_run_log_hides_the_player_name(tmp_path):
     lines = [Line("You Win!", 398, 194, 86, 18), Line("Summary:", 630, 230, 94, 18),
              Line("someplayer", 480, 272, 60, 16), Line("Continue", 646, 638, 64, 16)]  # fmt: skip
     shot = blank_capture()
-    RunLog(tmp_path).write(1, shot, S.classify(lines, 1354, 850), {"action": "click Continue"})
+    log = RunLog(tmp_path)
+    log.write(1, shot, S.classify(lines, 1354, 850), {"action": "click Continue"})
+    log.close()
     record = json.loads((tmp_path / "steps.jsonl").read_text())
     assert "someplayer" not in json.dumps(record)
     with Image.open(tmp_path / "0001.jpg") as im:
@@ -380,3 +383,39 @@ def test_no_rotation_or_questboard_after_the_last_battle():
     agent.mem.battles = 3
     result = agent.run()
     assert result["stopped"] == "done: 3 battles" and bridge.clicks == []
+
+
+def test_each_step_says_what_screen_it_led_to(tmp_path):
+    agent, _ = make_agent(["quest", "battle_wait"], model="none", run_dir=tmp_path)
+    agent.run()
+    steps = [json.loads(line) for line in (tmp_path / "steps.jsonl").read_text().splitlines()]
+    assert [(s["state"], s["next_state"]) for s in steps] == [("quest", "battle"), ("battle", None)]
+    assert steps[0]["actor"] == "agent" and steps[0]["frame"] == "0001.jpg"
+    assert steps[0]["frame_scale"] == 0.5 and steps[0]["screen"] == [1354, 850]
+
+
+def test_lines_matching_the_local_redact_pattern_are_hidden(tmp_path, monkeypatch):
+    monkeypatch.setenv("SCREENBRIDGE_REDACT", "someplayer")
+    lines = [Line("Questboard", 30, 400, 80, 16), Line("someplayer123", 600, 20, 90, 16)]
+    log = RunLog(tmp_path)
+    log.write(1, blank_capture(), S.classify(lines, 1354, 850), {})
+    log.close()
+    assert "someplayer" not in (tmp_path / "steps.jsonl").read_text()
+
+
+def test_a_recorded_hand_click_logs_the_screen_before_and_after(tmp_path, monkeypatch):
+    from screenbridge.targets.miscrits import runlog
+
+    screens = iter([["quest"], ["battle_wait"]])
+    monkeypatch.setattr(runlog, "AFTER_S", 0)
+    monkeypatch.setattr(runlog, "recognize", lambda png: load_screen(next(screens)[0])[0])
+
+    class Bridge:
+        def screenshot(self):
+            return blank_capture()
+
+    result = runlog.recorded(Bridge(), tmp_path, {"action": "click", "point": [676, 517], "why": "Okay"},
+                             lambda: {"clicked": True})  # fmt: skip
+    record = json.loads((tmp_path / "steps.jsonl").read_text())
+    assert result["next_state"] == "battle" and record["actor"] == "cli"
+    assert (record["state"], record["next_state"], record["why"]) == ("quest", "battle", "Okay")

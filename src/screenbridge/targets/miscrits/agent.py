@@ -25,7 +25,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from ... import ollama
 from ...bridge import Bridge
@@ -36,6 +36,7 @@ from ...ocr import Line, recognize
 from . import screen as S
 from . import spots
 from . import team as T
+from .runlog import RunLog
 from .state import State
 
 SYSTEM = """You choose the next move in a Miscrits battle (a creature-catching game).
@@ -134,36 +135,6 @@ def menu_schema(ids: list[str]) -> dict:
     }
 
 
-class RunLog:
-    """runs/<timestamp>-agent/: steps.jsonl plus a small JPEG per step."""
-
-    def __init__(self, root: Path | None):
-        self.root = root
-        if root:
-            root.mkdir(parents=True, exist_ok=True)
-
-    def write(self, step: int, shot: Capture, screen: S.Screen, entry: dict) -> None:
-        if not self.root:
-            return
-        hidden = S.summary_name_lines(screen) if screen.state == "win" else []
-        with Image.open(BytesIO(shot.png)) as im:
-            im = im.convert("RGB")
-            draw = ImageDraw.Draw(im)
-            for ln in hidden:
-                draw.rectangle([ln.x - 4, ln.y - 4, ln.x + ln.w + 4, ln.y + ln.h + 4], fill="black")
-            im.thumbnail((im.width // 2, im.height // 2))
-            im.save(self.root / f"{step:04d}.jpg", quality=60)
-        record = {
-            "step": step,
-            "time": datetime.now(UTC).isoformat(timespec="milliseconds"),
-            "state": screen.state,
-            "text": [ln.as_dict() for ln in screen.lines if ln not in hidden],
-            **entry,
-        }
-        with (self.root / "steps.jsonl").open("a") as f:
-            f.write(json.dumps(record) + "\n")
-
-
 class Agent:
     def __init__(
         self,
@@ -227,7 +198,7 @@ class Agent:
             self.mem.idle = self.mem.idle + 1 if screen.state in ("unknown", "loading") else 0
             self.mem.unknown = self.mem.unknown + 1 if screen.state == "unknown" else 0
             getattr(self, f"on_{screen.state}")(screen, shot)
-            self.log.write(step, shot, screen, self.entry)
+            self.log.write(step, shot, screen, {"actor": "agent", **self.entry})
             self.say(f"{step:4d} {screen.state:12s} {self.entry.get('action', 'wait')}")
             if self.mem.idle > MAX_IDLE:
                 self.mem.stop = f"stuck: {MAX_IDLE} screens in a row it could not read"
@@ -255,6 +226,7 @@ class Agent:
             self.say(f"     could not save progress: {exc}")
 
     def finish(self) -> None:
+        self.log.close()
         self.checkpoint()
         self.notify("Miscrits bot stopped", f"{self.mem.stop}\n{self._progress()}")
 
@@ -554,7 +526,9 @@ class Agent:
             "damage_vs_any": {n: self.state.average(n) for n in abilities},
         }  # fmt: skip
         choice, reason, source = self.decide(state, menu, shot)
-        self.entry.update(decision={"choice": choice, "reason": reason, "by": source, "state": state})
+        self.entry.update(decision={
+            "choice": choice, "reason": reason, "by": source, "state": state, "menu": [m["id"] for m in menu],
+        })  # fmt: skip
         if choice == "capture":
             if self.click_line(b["capture"], "Capture!"):
                 self.mem.capture_used = True

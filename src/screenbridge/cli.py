@@ -118,7 +118,24 @@ def build_parser() -> argparse.ArgumentParser:
     key = sub.add_parser("key", help="press keys in order, e.g. escape or shift+tab")
     key.add_argument("keys", nargs="+")
     key.add_argument("--interval-ms", type=int, default=80)
+
+    for command in (click, move, scroll, drag, key):
+        command.add_argument("--record", type=Path, metavar="DIR",
+                             help="log this action like an agent step (Miscrits only; docs/dataset.md)")  # fmt: skip
+        command.add_argument("--why", default="", help="with --record: why you did it")
     return parser
+
+
+def _act(bridge: Bridge, args: argparse.Namespace, entry: dict, act) -> dict:
+    """Runs the action, logging it under --record when given."""
+    if not args.record:
+        return act()
+    from .targets.miscrits import WINDOW_NAME
+    from .targets.miscrits.runlog import recorded
+
+    if args.window.lower() != WINDOW_NAME.lower():
+        raise BridgeError(f"--record only knows {WINDOW_NAME}'s screens, not {args.window!r}")
+    return recorded(bridge, args.record, {**entry, "why": args.why}, act)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -138,17 +155,22 @@ def main(argv: list[str] | None = None) -> int:
                 args.out.write_bytes(shot.png)
                 _print({"saved": str(args.out), **shot.metadata()})
             case "click":
-                _print(bridge.click(args.x, args.y, args.button, args.count))
+                entry = {"action": "click", "point": [round(args.x), round(args.y)]}
+                _print(_act(bridge, args, entry, lambda: bridge.click(args.x, args.y, args.button, args.count)))
             case "move":
-                _print(bridge.move(args.x, args.y))
+                entry = {"action": "move", "point": [round(args.x), round(args.y)]}
+                _print(_act(bridge, args, entry, lambda: bridge.move(args.x, args.y)))
             case "scroll":
-                _print(bridge.scroll(args.x, args.y, args.notches))
+                entry = {"action": f"scroll {args.notches}", "point": [round(args.x), round(args.y)]}
+                _print(_act(bridge, args, entry, lambda: bridge.scroll(args.x, args.y, args.notches)))
             case "drag":
-                _print(
-                    bridge.drag(args.x1, args.y1, args.x2, args.y2, args.button, args.duration_ms)
-                )
+                entry = {"action": f"drag {args.duration_ms} ms", "point": [round(args.x1), round(args.y1)],
+                         "to": [round(args.x2), round(args.y2)]}  # fmt: skip
+                act = lambda: bridge.drag(args.x1, args.y1, args.x2, args.y2, args.button, args.duration_ms)  # noqa: E731
+                _print(_act(bridge, args, entry, act))
             case "key":
-                _print(bridge.key(args.keys, args.interval_ms))
+                entry = {"action": "key " + " ".join(args.keys)}
+                _print(_act(bridge, args, entry, lambda: bridge.key(args.keys, args.interval_ms)))
             case "notify":
                 errors = Notifier(args.targets).send("screenbridge", args.message, args.image)
                 for error in errors:
