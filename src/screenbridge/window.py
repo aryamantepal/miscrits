@@ -93,7 +93,7 @@ def running_app(name: str) -> Any | None:
 
 
 def find_window(
-    name: str, by: MatchBy = "app", activate: bool = True, timeout_s: float = 3.0
+    name: str, by: MatchBy = "app", activate: bool = True, timeout_s: float = 8.0
 ) -> Window:
     """Find the window on screen. If its app runs but the window is not on screen (most
     often a fullscreen game in another Space), bring the app forward first: macOS cannot
@@ -173,7 +173,7 @@ def _activate(pid: int) -> None:
         running.activateWithOptions_(AppKit.NSApplicationActivateAllWindows)
 
 
-def bring_to_front(window: Window, timeout_s: float = 1.5) -> None:
+def bring_to_front(window: Window, timeout_s: float = 4.0) -> None:
     """Make the window's app frontmost so input lands in it. Raises if it will not come."""
     if focused_pid() == window.pid:
         return
