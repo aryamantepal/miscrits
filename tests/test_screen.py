@@ -80,3 +80,12 @@ def test_questboard_chapters():
     assert S.chapter_claimable(done) and not S.chapter_claimable(open_)
     assert S.chapter_title(done) == "A New Beginning" and S.chapter_title(open_) == "The Road to Mount Gemma"
     assert S.quest_text(S.classify(*load_screen("quest_story"))) == "Power Up! Equip a Relic on a Miscrit"
+
+
+def test_a_ready_row_is_named_from_the_list_not_the_left_menu():
+    from screenbridge.ocr import Line
+
+    lines = [Line("Choose a Miscrit to Train", 344, 170, 160, 16), Line("Daily Quests", 22, 340, 58, 10),
+             Line("3/6 Tasks Left", 16, 350, 70, 10), Line("Sparkspeck", 404, 336, 78, 14),
+             Line("READY TOTRAIN", 434, 358, 90, 14)]  # fmt: skip
+    assert [ln.text for ln in S.ready_rows(S.classify(lines, 1354, 850))] == ["Sparkspeck"]

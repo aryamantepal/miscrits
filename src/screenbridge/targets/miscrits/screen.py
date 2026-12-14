@@ -133,11 +133,13 @@ def summary_name_lines(screen: Screen) -> list[Line]:
 def ready_rows(screen: Screen) -> list[Line]:
     """Name lines of Train-panel rows that say READY TO TRAIN."""
     rows = []
-    # The OCR drops spaces ("READY TOTRAIN") and cuts the end off ("READY TO TR").
+    # The OCR drops spaces ("READY TOTRAIN") and cuts the end off ("READY TO TR"). The
+    # name starts about 30 px left of READY; the left menu's "Daily Quests" can sit at the
+    # same height further left, so only the list's own column counts.
     for ready in screen.find_all(r"^ready\s*to\s*tr"):
         above = [
             ln for ln in screen.lines
-            if 5 <= ready.y - ln.y <= 40 and ln.x < ready.x and re.match(_NAME, ln.text.strip())
+            if 5 <= ready.y - ln.y <= 40 and ready.x - 80 <= ln.x < ready.x and re.match(_NAME, ln.text.strip())
             and ln.text.strip().lower() != "xp"
         ]  # fmt: skip
         if above:

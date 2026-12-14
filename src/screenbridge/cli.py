@@ -87,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     play = sub.add_parser("play", help="let the local agent play Miscrits (Ollama)")
     play.add_argument("--model", default="qwen3:8b", help="Ollama model, or 'none' for rules only")
     play.add_argument("--vision", action="store_true", help="also send the screenshot to the model")
-    play.add_argument("--battles", type=int, default=3, help="stop after this many battles (0: no limit)")
+    play.add_argument("--battles", type=int, help="stop after this many battles (0: no limit; default 3, or none with --minutes)")
     play.add_argument("--minutes", type=float, help="stop after this long, back on the world map")
     play.add_argument("--max-steps", type=int, help="hard step limit (default: 60 per battle)")
     play.add_argument("--capture-at", type=int, default=80, help="minimum capture chance, percent")
@@ -185,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
                     raise BridgeError(f"play only knows {WINDOW_NAME}, not {args.window!r}")
                 state = None if args.state == "none" else Path(args.state).expanduser() if args.state else DEFAULT_PATH
                 config = Config(
-                    model=args.model, vision=args.vision, battles=args.battles, minutes=args.minutes,
+                    model=args.model, vision=args.vision, battles=args.battles if args.battles is not None else 0 if args.minutes else 3, minutes=args.minutes,
                     max_steps=args.max_steps, capture=not args.no_capture, capture_at=args.capture_at,
                     scan=not args.no_scan, rotate=args.rotate, claim=not args.no_claim, dry_run=args.dry_run,
                     run_dir=args.run_dir or default_run_dir(),
