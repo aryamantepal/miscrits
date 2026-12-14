@@ -243,13 +243,16 @@ def test_levels_are_kept_only_when_the_reading_is_sure():
     assert state.level("Stalkra") == 40
 
 
-def test_notifications_on_start_capture_battles_and_stop():
+def test_notifications_on_start_capture_battles_and_stop(tmp_path):
     sent = []
     agent, _ = make_agent(["battle_turn", "captured", "win", "quest"], model="none", notify_every=1,
-                          notify=lambda title, body: sent.append(title) or [])  # fmt: skip
+                          run_dir=tmp_path, notify=lambda title, body, image: sent.append((title, image)) or [])  # fmt: skip
     agent.run()
-    assert sent == ["Miscrits bot started", "New miscrit: Mech (rating A)", "Miscrits bot: 1 battles",
-                    "Daily quest done", "Miscrits bot stopped"]  # fmt: skip
+    assert [title for title, _ in sent] == ["Miscrits bot started", "New miscrit: Mech (rating A)",
+                                            "Miscrits bot: 1 battles", "Daily quest done", "Miscrits bot stopped"]  # fmt: skip
+    picture = sent[1][1]
+    assert picture == tmp_path / "captured-01-Mech.jpg" and picture.exists()
+    assert [image for _, image in sent if image] == [picture]
 
 
 def test_the_summary_is_saved_after_each_battle(tmp_path):

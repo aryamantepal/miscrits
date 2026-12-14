@@ -129,17 +129,17 @@ The game has to be in front when the agent starts. macOS can refuse to switch Sp
 
 ### Progress messages
 
-`--notify` sends a short message when the run starts, every `--notify-every` battles (default 5), on each new capture and completed daily quest, and when it stops, with the reason:
+`--notify` sends a short message when the run starts, every `--notify-every` battles (default 5), on each new capture (with a picture of its Captured! card, over iMessage and ntfy) and completed daily quest, and when it stops, with the reason:
 
 ```sh
-uv run screenbridge notify imessage:+15551234567     # a test message first
+uv run screenbridge notify imessage:+15551234567     # a test message first (--image card.jpg adds a picture)
 uv run screenbridge play --battles 0 --minutes 180 --notify imessage:+15551234567
 ```
 
 | Target | How it's sent | Notes |
 |---|---|---|
-| `imessage:<phone or Apple ID>` | Messages on this Mac | Sent from your own account, so it shows up on your phone. The first send asks to let the terminal control Messages. |
-| `mail:<address>` | Mail on this Mac | Needs an account set up in Mail. The first send asks to let the terminal control Mail. |
+| `imessage:<phone or Apple ID>` | Messages on this Mac | Sent from your own account, so it shows up on your phone. Pictures are copied to `~/Pictures/screenbridge` first, because Messages often won't send files from elsewhere. The first send asks to let the terminal control Messages. |
+| `mail:<address>` | Mail on this Mac | Text only. Needs an account set up in Mail. The first send asks to let the terminal control Mail. |
 | `ntfy:<topic>` | A push through [ntfy.sh](https://ntfy.sh): subscribe to the topic in the ntfy phone app | ntfy's server sees the text, and anyone who knows the topic can read it, so pick a long, random topic. |
 
 A message that fails to send is printed and skipped; it never stops the run. The messages hold only game progress: battles, new species, trainings and quests.

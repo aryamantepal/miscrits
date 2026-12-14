@@ -108,6 +108,7 @@ def build_parser() -> argparse.ArgumentParser:
     note = sub.add_parser("notify", help="send a test message to --notify targets")
     note.add_argument("targets", nargs="+", metavar="TARGET")
     note.add_argument("--message", default="Test from screenbridge: notifications work.")
+    note.add_argument("--image", type=Path, help="a picture to send too (iMessage and ntfy)")
 
     key = sub.add_parser("key", help="press keys in order, e.g. escape or shift+tab")
     key.add_argument("keys", nargs="+")
@@ -144,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
             case "key":
                 _print(bridge.key(args.keys, args.interval_ms))
             case "notify":
-                errors = Notifier(args.targets).send("screenbridge", args.message)
+                errors = Notifier(args.targets).send("screenbridge", args.message, args.image)
                 for error in errors:
                     print(f"error: {error}", file=sys.stderr)
                 return 1 if errors else 0

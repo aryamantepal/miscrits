@@ -62,6 +62,7 @@ DISMISS = r"^(continue|okay|ok|close|got it|done)!?$"
 SCAN_NOTCHES = 3  # wheel notches per page of the collection list
 SCAN_SETTLE_S = 0.6
 SCAN_MAX_SCROLLS = 30
+CARD = (0.22, 0.1, 0.78, 0.78)  # the Captured! card, as fractions of the screen
 
 
 @dataclass
@@ -162,7 +163,7 @@ class Agent:
         clock: Callable[[], float] = time.monotonic,
         say: Callable[[str], None] = print,
         state: State | None = None,
-        notify: Callable[[str, str], list[str]] | None = None,
+        notify: Callable[[str, str, Path | None], list[str]] | None = None,
     ):
         self.bridge = bridge
         self.config = config
@@ -243,12 +244,12 @@ class Agent:
         self.checkpoint()
         self.notify("Miscrits bot stopped", f"{self.mem.stop}\n{self._progress()}")
 
-    def notify(self, title: str, body: str) -> None:
+    def notify(self, title: str, body: str, image: Path | None = None) -> None:
         if self._notify is None:
             return
         self.say(f"     notify: {title}")
         self.entry.setdefault("notified", []).append(title)
-        for error in self._notify(title, body):
+        for error in self._notify(title, body, image):
             self.say(f"     notify failed: {error}")
 
     def _minutes(self) -> float:
@@ -346,7 +347,8 @@ class Agent:
             self.mem.captured.append(name)
             self.state.add_capture(name, rating)
             self.state.count("captures")
-            self.notify(f"New miscrit: {name}" + (f" (rating {rating})" if rating else ""), self._progress())
+            title = f"New miscrit: {name}" + (f" (rating {rating})" if rating else "")
+            self.notify(title, self._progress(), self._card_picture(shot, name))
         self._dismiss(screen, r"^keep$", "Keep")
 
     def on_capture_used(self, screen: S.Screen, shot: Capture) -> None:
@@ -373,6 +375,17 @@ class Agent:
             self.state.count("losses")
         self.mem.stop = "lost a battle; heal the team before running again"
         self._dismiss(screen, r"^continue$", "Continue")
+
+    def _card_picture(self, shot: Capture, name: str) -> Path | None:
+        """The middle of the screen, where the Captured! card sits; the player name isn't there."""
+        if not self.config.run_dir:
+            return None
+        path = self.config.run_dir / f"captured-{len(self.mem.captured):02d}-{name.replace(' ', '_')}.jpg"
+        with Image.open(BytesIO(shot.png)) as im:
+            w, h = im.size
+            box = (int(CARD[0] * w), int(CARD[1] * h), int(CARD[2] * w), int(CARD[3] * h))
+            im.convert("RGB").crop(box).save(path, quality=85)
+        return path
 
     def _battle_over(self) -> None:
         self.checkpoint()
