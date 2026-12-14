@@ -13,7 +13,10 @@ Every row comes from the logged run [`runs/2026-12-14T0640Z-controls`](../runs/2
 | Hover an object | Search spots show a **"Search for Miscrit"** tooltip. Other scenery shows nothing. Both plain stumps and stumps with an axe are search spots; the grey rock tested was not. | `08.png`, `18.png`, `19.png`, `20.png` |
 | Click a search spot | The player walks to it, a loading splash appears, then a **battle** starts with a wild miscrit. | `09.png` → `10.png`, `21.png` |
 | A dialog's **X** | Closes it (Train panel, capture dialog). | `03.png` → `04.png`, `14.png` → `15.png` |
-| **Train** (team bar) | Opens "Choose a Miscrit to Train". The **TRAIN for 5** button inside spends currency. | first run, `runs/2026-12-14T0628Z` |
+| **Train** (team bar) | Opens "Choose a Miscrit to Train". It glows when a miscrit is **READY TO TRAIN** (full XP bar). Selecting a ready miscrit shows a free **TRAIN NOW**. A miscrit that isn't ready shows **TRAIN for N** in the same spot, which spends currency, and every miscrit has **EVOLVE NOW for N** (paid). | first run `runs/2026-12-14T0628Z`; agent runs `runs/2026-12-14T1306Z-agent`, `runs/2026-12-14T1314Z-agent` |
+| TRAIN NOW | **Level Up!** card with the stat gains, then **Continue**. Sometimes a **New Abilities!** card follows ("has learned 1 new ability", "Click an Ability to Enchant"), and it also needs **Continue**. Its text shows through to the panel underneath. | agent runs, steps 16–18 of run 2 |
+| A search spot clicked again soon after a battle | Nothing happens: the spot is on cooldown. Another spot works. | agent run 2, steps 25–29 |
+| Daily quest done | A "Daily Quest Completed" popup with the reward (Capture 3 Miscrits from the Wild: +2 grey currency). Dismiss it with **Okay**. | manual session, 2026-12-14 12:52 UTC |
 | Idle disconnect | The game shows "Server Disconnected. Click to Connect again." **Retry** reconnects. | `00.png` → `01.png` |
 
 ## Battle

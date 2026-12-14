@@ -23,6 +23,7 @@ _STATES = [
     ("quest", [r"quest completed"]),
     ("win", [r"^you win!?$"]),
     ("lose", [r"you lose|you lost|defeat"]),
+    ("new_ability", [r"new abilit|has learned \d+ new"]),
     ("train_panel", [r"choose a miscrit to train"]),
     ("battle_turn", [r"it'?s your turn", r"^abilities$"]),
     ("battle", [r"^abilities$", r"^[il]tems$"]),
@@ -140,3 +141,13 @@ def captured_name(screen: Screen) -> str | None:
         return None
     above = [ln for ln in screen.lines if 5 <= rating.y - ln.y <= 45 and re.match(_NAME, ln.text.strip())]
     return max(above, key=lambda ln: ln.y).text.strip() if above else None
+
+
+def owned_names(screen: Screen) -> list[str]:
+    """Miscrit names in the Train panel's list column (the team and part of the collection)."""
+    names = []
+    for ln in screen.find_all(_NAME, (0.28, 0.2, 0.4, 0.8)):
+        text = ln.text.strip()
+        if text.lower() not in {"xp", "filters", "ready to train"} and not text.lower().startswith(("capture", "choose")):
+            names.append(text)
+    return names

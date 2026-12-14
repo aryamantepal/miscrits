@@ -1,0 +1,28 @@
+{
+  "stopped": "done: 3 battles",
+  "battles": 3,
+  "wins": 3,
+  "captured": [
+    "Nessy",
+    "Rexie",
+    "Aebex"
+  ],
+  "trained": 3,
+  "damage": [
+    {
+      "enemy": "Nessy",
+      "ability": "MGHTY BASH",
+      "damage": 66
+    },
+    {
+      "enemy": "Rexie",
+      "ability": "MGHTY BASH",
+      "damage": 61
+    },
+    {
+      "enemy": "Aebex",
+      "ability": "MGHTY BASH",
+      "damage": 68
+    }
+  ]
+}

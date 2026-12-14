@@ -78,11 +78,25 @@ def test_bad_or_missing_model_reply_falls_back_to_rules(ask):
 
 
 def test_free_training_is_clicked_and_paid_panel_is_closed():
-    agent, bridge = make_agent(["train_free", "train_paid"], model="none")
+    agent, bridge = make_agent(["train_free", "level_up", "train_paid"], model="none")
     agent.run()
     close = tuple(round(v) for v in (S.TRAIN_PANEL_CLOSE[0] * 1354, S.TRAIN_PANEL_CLOSE[1] * 850))
-    assert bridge.clicks == [center("train_free", "TRAIN NOW"), close]
+    assert bridge.clicks == [center("train_free", "TRAIN NOW"), center("level_up", "Continue"), close]
     assert agent.mem.trained == 1
+
+
+def test_the_new_ability_card_over_the_panel_is_dismissed():
+    # In the first live run the panel's TRAIN NOW showed through this card, and the
+    # agent clicked it 80 times. The card's Continue must win.
+    agent, bridge = make_agent(["new_ability"], model="none")
+    agent.run()
+    assert bridge.clicks == [center("new_ability", "Continue")]
+
+
+def test_the_same_action_over_and_over_stops_the_agent():
+    agent, bridge = make_agent(["quest"] * 8, model="none")
+    result = agent.run()
+    assert result["stopped"].startswith("no progress") and len(bridge.clicks) == 6
 
 
 def test_a_win_counts_and_leads_to_the_train_panel():
@@ -98,10 +112,11 @@ def test_the_agent_stops_after_its_battles():
     assert result["stopped"] == "done: 0 battles" and bridge.clicks == []
 
 
-def test_a_refused_click_is_logged_and_play_goes_on():
-    agent, bridge = make_agent(["quest", "quest"], model="none", refuse=True)
+def test_a_refused_click_is_logged_and_play_goes_on(tmp_path):
+    agent, bridge = make_agent(["quest", "battle_wait"], model="none", refuse=True, run_dir=tmp_path)
     result = agent.run()
-    assert agent.entry["refused"] == "Refused: test"
+    steps = [json.loads(line) for line in (tmp_path / "steps.jsonl").read_text().splitlines()]
+    assert steps[0]["refused"] == "Refused: test"
     assert result["stopped"] == "reached --max-steps 2"
 
 
@@ -132,3 +147,11 @@ def test_run_log_hides_the_player_name(tmp_path):
     assert "someplayer" not in json.dumps(record)
     with Image.open(tmp_path / "0001.jpg") as im:
         assert max(im.getpixel((255, 140))) < 30  # the name's box, at half size, is black
+
+
+def test_species_seen_in_the_train_panel_are_not_captured_again():
+    agent, bridge = make_agent(["train_select", "battle_turn"], model="none")
+    agent.mem.owned.add("Mech")
+    agent.run()
+    assert {"Afterburn", "Stalkra", "Aebex", "Terrapig"} <= agent.mem.owned
+    assert bridge.clicks[-1] == center("battle_turn", "MGHTY BASH")  # attack, not capture

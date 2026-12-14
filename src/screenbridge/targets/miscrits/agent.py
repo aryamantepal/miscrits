@@ -48,6 +48,7 @@ HOVER_S = 0.45  # for the search tooltip to appear
 SEARCH_TIMEOUT_S = 6.0  # a search spot that starts no battle by then is on cooldown
 TURN_TIMEOUT_S = 8.0  # wait this long for a clicked move to play out
 MAX_IDLE = 25  # consecutive unknown or loading screens before giving up
+MAX_REPEAT = 6  # the same action on the same screen this many times in a row: stuck
 SPOT_TRIES = 6  # candidates hovered per search attempt
 
 
@@ -69,6 +70,7 @@ class Memory:
     wins: int = 0
     trained: int = 0
     captured: list[str] = field(default_factory=list)
+    owned: set[str] = field(default_factory=set)  # names seen in the Train panel list
     in_battle: bool = False
     capture_used: bool = False
     train_check: bool = False
@@ -80,6 +82,8 @@ class Memory:
     moved_at: float | None = None  # when the last battle move was clicked
     turn_passed: bool = True  # the screen left "It's your turn!" since that click
     idle: int = 0
+    repeat: tuple[str, int] = ("", 0)  # (state + action + point, times in a row)
+    train_clicked: bool = False
     stop: str | None = None
 
 
@@ -156,6 +160,7 @@ class Agent:
             self.say(f"{step:4d} {screen.state:12s} {self.entry.get('action', 'wait')}")
             if self.mem.idle > MAX_IDLE:
                 self.mem.stop = f"stuck: {MAX_IDLE} screens in a row it could not read"
+            self._check_progress(screen)
             if self.mem.stop:
                 break
             self.sleep(SETTLE_S)
@@ -169,6 +174,16 @@ class Agent:
             "stopped": m.stop, "battles": m.battles, "wins": m.wins,
             "captured": m.captured, "trained": m.trained, "damage": m.damage,
         }  # fmt: skip
+
+    def _check_progress(self, screen: S.Screen) -> None:
+        if "action" not in self.entry:
+            return
+        key = f"{screen.state} {self.entry['action']} {self.entry.get('point')}"
+        last, count = self.mem.repeat
+        count = count + 1 if key == last else 1
+        self.mem.repeat = (key, count)
+        if count >= MAX_REPEAT:
+            self.mem.stop = f"no progress: {key!r} {count} times in a row"
 
     # -- actions ------------------------------------------------------------------------
 
@@ -203,6 +218,13 @@ class Agent:
         self._dismiss(screen, r"^retry$", "Retry")
 
     def on_level_up(self, screen: S.Screen, shot: Capture) -> None:
+        if self.mem.train_clicked:
+            self.mem.trained += 1
+            self.mem.train_clicked = False
+        self._dismiss(screen, r"^continue$", "Continue")
+
+    def on_new_ability(self, screen: S.Screen, shot: Capture) -> None:
+        # The card also says "Click an Ability to Enchant": leave the abilities alone.
         self._dismiss(screen, r"^continue$", "Continue")
 
     def on_quest(self, screen: S.Screen, shot: Capture) -> None:
@@ -234,10 +256,15 @@ class Agent:
         self._dismiss(screen, r"^continue$", "Continue")
 
     def on_train_panel(self, screen: S.Screen, shot: Capture) -> None:
+        self.mem.owned.update(S.owned_names(screen))
+        cover = screen.find(r"^continue$|^okay$")
+        if cover:  # a card lies over the panel, whose text still shows through
+            self.click_line(cover, cover.text)
+            return
         free = screen.find(r"^train now$")
         if free:
             if self.click_line(free, "TRAIN NOW (free)"):
-                self.mem.trained += 1
+                self.mem.train_clicked = True
             return
         rows = S.ready_rows(screen)
         if rows:
@@ -272,6 +299,7 @@ class Agent:
             "enemy": b["enemy"], "enemy_hp": b["enemy_hp"], "my_miscrit": b["mine"], "my_hp": b["my_hp"],
             "capture_chance": b["capture_chance"], "capture_at": self.config.capture_at,
             "captured_this_run": self.mem.captured, "damage_history": self.mem.damage[-12:],
+            "already_owned": b["enemy"] in self.mem.owned,
         }  # fmt: skip
         choice, reason, source = self.decide(state, menu, shot)
         self.entry.update(decision={"choice": choice, "reason": reason, "by": source, "state": state})
@@ -324,6 +352,7 @@ class Agent:
             and not self.mem.capture_used
             and (b["capture_chance"] or 0) >= self.config.capture_at
             and b["enemy"] not in self.mem.captured
+            and b["enemy"] not in self.mem.owned
         )
 
     def _moved(self) -> None:
@@ -437,7 +466,15 @@ def default_run_dir() -> Path:
 
 def play(bridge: Bridge, config: Config) -> dict[str, Any]:
     agent = Agent(bridge, config)
-    result = agent.run()
-    if config.run_dir:
-        (config.run_dir / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
+    try:
+        agent.run()
+    except KeyboardInterrupt:
+        agent.mem.stop = "interrupted"
+    except BridgeError as exc:
+        agent.mem.stop = f"error: {exc}"
+    finally:
+        result = agent.summary()
+        if config.run_dir:
+            config.run_dir.mkdir(parents=True, exist_ok=True)
+            (config.run_dir / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
     return result

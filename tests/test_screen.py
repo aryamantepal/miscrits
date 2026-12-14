@@ -9,6 +9,7 @@ from screenbridge.targets.miscrits import screen as S
     ("overworld", "overworld"), ("battle_turn", "battle_turn"), ("battle_wait", "battle"),
     ("captured", "captured"), ("win", "win"), ("quest", "quest"), ("train_paid", "train_panel"),
     ("train_free", "train_panel"), ("level_up", "level_up"), ("loading", "loading"),
+    ("new_ability", "new_ability"),
 ])  # fmt: skip
 def test_real_screens_are_named(name, state):
     assert S.classify(*load_screen(name)).state == state
