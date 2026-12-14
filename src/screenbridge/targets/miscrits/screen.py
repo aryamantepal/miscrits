@@ -124,7 +124,8 @@ def summary_name_lines(screen: Screen) -> list[Line]:
 def ready_rows(screen: Screen) -> list[Line]:
     """Name lines of Train-panel rows that say READY TO TRAIN."""
     rows = []
-    for ready in screen.find_all(r"ready to train"):
+    # The OCR drops spaces ("READY TOTRAIN") and cuts the end off ("READY TO TR").
+    for ready in screen.find_all(r"^ready\s*to\s*tr"):
         above = [
             ln for ln in screen.lines
             if 5 <= ready.y - ln.y <= 40 and ln.x < ready.x and re.match(_NAME, ln.text.strip())

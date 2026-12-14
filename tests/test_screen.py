@@ -62,3 +62,10 @@ def test_the_list_ends_at_its_filler_rows():
 ])  # fmt: skip
 def test_level_readings(raw, before, level):
     assert S.read_level(raw, before) == level
+
+
+@pytest.mark.parametrize("text", ["READY TO TRAIN", "READY TOTRAIN", "READY TO TR"])
+def test_ready_rows_survive_ocr_spacing(text):
+    lines = [Line("Choose a Miscrit to Train", 344, 168, 170, 18), Line("Stalkra", 404, 290, 48, 10),
+             Line(text, 428, 310, 96, 16)]  # fmt: skip
+    assert [ln.text for ln in S.ready_rows(S.classify(lines, 1354, 850))] == ["Stalkra"]
