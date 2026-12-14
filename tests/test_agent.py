@@ -452,3 +452,21 @@ def test_two_miscrits_of_one_name_reaching_one_level_are_both_logged():
     agent.mem.train_clicked = True  # the second Mech's training
     agent.on_level_up(S.classify(card, 1354, 850), None)
     assert agent.mem.levels == ["Mech 3", "Mech 3"] and agent.mem.trained == 2
+
+
+def test_a_zooming_level_up_card_is_read_before_continue():
+    head = [Line("Level Up!", 462, 152, 90, 18), Line("Continue", 646, 686, 64, 16)]
+    zooming = head + [Line("Wardantswow/lovele", 504, 180, 297, 58)]
+    clear = head + [Line("Warrian is now level 2!", 560, 190, 180, 16)]
+    agent, bridge = make_agent([zooming, clear], model="none")
+    agent.mem.train_clicked = True
+    agent.run()
+    assert agent.mem.levels == ["Warrian 2"] and bridge.clicks == [(678, 694)]
+
+
+def test_an_unreadable_level_up_card_is_still_dismissed():
+    card = [Line("Level Up!", 462, 152, 90, 18), Line("Continue", 646, 686, 64, 16)]
+    agent, bridge = make_agent([card] * 3, model="none")
+    agent.mem.train_clicked = True
+    agent.run()
+    assert bridge.clicks == [(678, 694)] and agent.mem.levels == []
