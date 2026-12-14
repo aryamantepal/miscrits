@@ -11,7 +11,7 @@ from screenbridge.targets.miscrits import screen as S
     ("train_free", "train_panel"), ("level_up", "level_up"), ("loading", "loading"),
     ("new_ability", "new_ability"), ("team_p1", "team_panel"), ("team_last", "team_panel"),
     ("team_sliding", "team_panel"), ("team_drop", "team_panel"), ("questboard_claim", "questboard"),
-    ("questboard_open", "questboard"), ("quest_story", "quest"),
+    ("questboard_open", "questboard"), ("quest_story", "quest"), ("spawn_list", "spawn_list"),
 ])  # fmt: skip
 def test_real_screens_are_named(name, state):
     assert S.classify(*load_screen(name)).state == state
