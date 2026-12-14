@@ -59,7 +59,7 @@ def test_the_list_ends_at_its_filler_rows():
 
 @pytest.mark.parametrize("raw, before, level", [
     ("5!", None, 5), ("S!", 4, 5), ("3!", 6, 3),        # sure, even against another Stalkra's level
-    ("7.", 6, 7), ("2", 1, 2),                         # "!" as "." or dropped: must be old + 1
+    ("7.", 6, 7), ("2", 1, 2), ("2", None, 2),         # "!" as "." or dropped: old + 1, or a new one
     ("21", 6, 2), ("49", None, 4), ("41", None, 4),    # "!" read as "1" or "9"
     ("321", 31, 32), ("321", None, 32), ("21", 20, 21),
     ("2.", 7, None), ("2", 6, None), ("7.", None, None), ("?!", 3, None),

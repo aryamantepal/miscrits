@@ -192,8 +192,10 @@ def read_level(raw: str, before: int | None) -> int | None:
     - The OCR reads the "!" as "1" or "9" ("2!" as "21", "4!" as "49", "32!" as "321"), so
       two or more digits ending in one of those lose it, unless the whole number is the old
       level + 1.
-    - Anything else ("7.", a bare "2") must be the old level + 1. That also rejects the card's
-      exit frames, which misread ("7." became "2.").
+    - A bare one-digit number with the old level unknown is taken as read: a new miscrit's
+      first level-up ("Warrian is now level 2", the "!" lost).
+    - Anything else ("7.", a bare "2" for a known level 6) must be the old level + 1. That
+      also rejects the card's exit frames, which misread ("7." became "2.").
 
     before is a hint, not proof: duplicates share a name (a level 1 and a level 7 Stalkra).
     """
@@ -207,6 +209,8 @@ def read_level(raw: str, before: int | None) -> int | None:
         return before + 1
     if not mark and len(digits) >= 2 and digits[-1] in "19":
         return int(digits[:-1])
+    if not mark and len(digits) == 1 and before is None:
+        return int(digits)
     return None
 
 
