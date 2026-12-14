@@ -11,6 +11,10 @@ cursor between the check and the click.
 import re
 import time
 from collections.abc import Callable
+from io import BytesIO
+
+import numpy as np
+from PIL import Image
 
 from ...capture import Capture
 from ...errors import BridgeError
@@ -41,12 +45,16 @@ NO_CLICK_ZONES = {
 # button at about (583, 185), (728, 185) and (874, 185); OCR reads no text on a +.
 PANEL_ZONES = {
     "the Inventory's currency + buttons": ([r"^inventory$", r"^(relics|potions|packs|others)$"], (0.34, 0.19, 0.67, 0.25)),
-    # The Train panel's right column has icon-only buttons: gear (957, 190), star (957, 226)
-    # and a yellow up arrow (957, 264), which buys stat points for Platinum. The XP hexagon
-    # below them (957, 305) uses owned XP Tokens and stays allowed.
-    "the Train panel's icon buttons (the up arrow buys stat points)": (
-        [r"choose a miscrit", r"evolve\s*now"], (0.69, 0.2, 0.725, 0.338),
-    ),
+    # The Train panel's right column has icon-only buttons: gear (957, 190), star (957, 226),
+    # then either a yellow up arrow (957, 264) that buys stat points for Platinum, with the
+    # XP hexagon (owned XP Tokens) under it at 305, or, on low-level miscrits, the XP
+    # hexagon itself at 264. The third slot is allowed only when it shows the hexagon.
+    "the Train panel's gear and star": ([r"choose a miscrit", r"evolve\s*now"], (0.69, 0.2, 0.725, 0.29)),
+    "the Train panel's up arrow (buys stat points)": ([r"choose a miscrit", r"evolve\s*now"], (0.69, 0.29, 0.725, 0.338)),
+}
+# Zones a click may still go to when the picture there shows a known free button.
+FREE_ICON = {
+    "the Train panel's up arrow (buys stat points)": lambda image: _xp_hexagon(image, 0.7068, 0.3106),
 }
 
 BUTTON_MARGIN = (30, 12)  # how far a button reaches past its text, in screenshot px
@@ -64,9 +72,27 @@ def _zones(lines: list[Line]) -> dict[str, tuple[float, float, float, float]]:
     return zones
 
 
-def check(lines: list[Line], x: float, y: float, width: int, height: int) -> None:
+def _xp_hexagon(png: bytes, fx: float, fy: float) -> bool:
+    """Is the icon centered at (fx, fy) of the window the XP hexagon: pale blue
+    (150, 172, 205 on average) or green (137, 171, 127)? The paid up arrow is yellow with a
+    dark arrow (129, 133, 94), and panel art behind an empty slot is neither."""
+    with Image.open(BytesIO(png)) as im:
+        im = im.convert("RGB")
+        cx, cy, r = fx * im.width, fy * im.height, 8 * im.width / 1354
+        box = im.crop((round(cx - r), round(cy - r), round(cx + r), round(cy + r)))
+        red, green, blue = np.asarray(box, dtype=float).reshape(-1, 3).mean(axis=0)
+    pale_blue = red > 110 and green > red + 10 and blue > green + 15
+    xp_green = red > 100 and green > red + 20 and green > blue + 25
+    return pale_blue or xp_green
+
+
+def check(lines: list[Line], x: float, y: float, width: int, height: int, png: bytes | None = None) -> None:
+    """Refuses (x, y) if it could spend currency. png, the screenshot the lines came from,
+    lets a zone allow a free icon it recognizes; without it, every zone refuses."""
     for name, (x0, y0, x1, y1) in _zones(lines).items():
         if x0 * width <= x <= x1 * width and y0 * height <= y <= y1 * height:
+            if png is not None and name in FREE_ICON and FREE_ICON[name](png):
+                continue
             raise BridgeError(
                 f"Refused: ({x:.0f}, {y:.0f}) is in the no-click zone for {name}, "
                 "which can spend currency."
@@ -132,11 +158,11 @@ class PaidButtonGuard:
     def __call__(self, shoot: Callable[[], Capture], x: float, y: float) -> None:
         first = shoot()
         lines = self.read(first.png)
-        check(lines, x, y, first.width, first.height)
+        check(lines, x, y, first.width, first.height, first.png)
         self.sleep(SETTLE_S)
         second = shoot()
         again = self.read(second.png)
-        check(again, x, y, second.width, second.height)
+        check(again, x, y, second.width, second.height, second.png)
         if _moving(lines, again, x, y):
             raise BridgeError(
                 f"Refused: the screen around ({x:.0f}, {y:.0f}) is still moving. "

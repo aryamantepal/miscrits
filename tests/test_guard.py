@@ -1,4 +1,7 @@
+from io import BytesIO
+
 import pytest
+from PIL import Image
 
 from conftest import blank_capture, load_screen
 from screenbridge.errors import BridgeError
@@ -93,3 +96,38 @@ def test_agreeing_is_refused_anywhere_while_a_price_shows():
     with pytest.raises(BridgeError, match="agrees"):
         check(lines, 1110, 708, 1354, 850)
     check(lines[1:], 1110, 708, 1354, 850)  # no price on screen: OK is fine
+
+
+def _train_panel_png(icons: str) -> bytes:
+    """A screenshot with the Train panel's icon column from a real one pasted in."""
+    from io import BytesIO
+    from pathlib import Path
+
+    from PIL import Image
+
+    canvas = Image.new("RGB", (1354, 850), (90, 60, 140))  # purple panel art
+    with Image.open(Path(__file__).parent / "fixtures" / f"train_icons_{icons}.png") as crop:
+        canvas.paste(crop, (920, 170))
+    buf = BytesIO()
+    canvas.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_the_xp_hexagon_is_allowed_where_the_paid_arrow_would_be():
+    lines, w, h = load_screen("train_free")
+    check(lines, 957, 264, w, h, _train_panel_png("low_level"))  # Lv1: the hexagon is the third icon
+    with pytest.raises(BridgeError, match="up arrow"):
+        check(lines, 957, 264, w, h, _train_panel_png("stat_up"))  # the yellow arrow buys stat points
+    with pytest.raises(BridgeError, match="up arrow"):
+        check(lines, 957, 264, w, h)  # no picture to look at: refused
+    with pytest.raises(BridgeError, match="gear and star"):
+        check(lines, 957, 226, w, h, _train_panel_png("low_level"))
+    check(lines, 957, 305, w, h, _train_panel_png("stat_up"))  # the hexagon under the arrow
+
+
+def test_an_empty_third_slot_is_refused():
+    blank = BytesIO()
+    Image.new("RGB", (1354, 850), (90, 60, 140)).save(blank, format="PNG")
+    lines, w, h = load_screen("train_free")
+    with pytest.raises(BridgeError, match="up arrow"):
+        check(lines, 957, 264, w, h, blank.getvalue())
