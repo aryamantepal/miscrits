@@ -16,7 +16,9 @@ The bridge itself works on any window. The only game-specific code is [`src/scre
 
 **Coordinates.** `x,y` are pixels in the last screenshot, with the origin at the top left of the window frame (title bar included). The bridge handles Retina scaling. The screenshot is resampled to at most one pixel per point, and further down if the window is bigger than a vision model takes without resizing (1568 px on the long edge, about 1.15 megapixels). That way the image the model sees has the same pixel grid that `click` uses. If the window changes size, take a new screenshot.
 
-**Input takes over the Mac.** Before sending input the bridge brings the game to the front. It posts events at the HID level, so the real cursor moves. Don't use the Mac while it runs.
+**Finding the window.** The bridge matches the app name (`Miscrits`), not window titles: in the first run a terminal tab named "miscrits" won a title match. If the game runs in another Space, such as fullscreen, `screenshot` and the input tools switch to it first, because macOS can't capture or click a window whose Space isn't showing.
+
+**Input takes over the Mac.** Before sending input the bridge brings the game to the front. It posts events at the HID level, so the real cursor moves. Before each click, move or drag it asks Accessibility which app is on top at that point, and it refuses if that app isn't the game. Keys go to whichever app has focus. Don't use the Mac while it runs.
 
 ## Setup
 
@@ -58,6 +60,7 @@ uv run screenbridge screenshot --out shot.png   # prints the bounds and scale as
 uv run screenbridge click 640 400
 uv run screenbridge key escape
 uv run screenbridge --window "Other App" screenshot --out other.png
+uv run screenbridge --window "Some title" --title screenshot --out t.png   # match a window title instead
 ```
 
 Checks:
