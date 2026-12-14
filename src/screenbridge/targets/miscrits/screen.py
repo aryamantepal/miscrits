@@ -151,14 +151,32 @@ def captured_rating(screen: Screen) -> str | None:
     return m.group(1).upper() if m else None
 
 
-def level_up(screen: Screen) -> tuple[str, int, bool] | None:
-    """(name, level, certain) from "Stalkra is now level 5!". Certain only with the "!":
-    the OCR has read "4!" as "49", and it sometimes drops the "!" altogether."""
+def level_up(screen: Screen) -> tuple[str, str] | None:
+    """(name, what follows "level") from "Stalkra is now level 5!". The tail is raw: the OCR
+    has read "5!" as "S!", "32!" as "321" and "4!" as "49". read_level() sorts it out."""
     for ln in screen.find_all(r"is now level"):
-        m = re.match(r"^(.+?) is now level (\d+)(!?)$", ln.text.strip())
+        m = re.match(r"^(.+?) is now level (\S+)$", ln.text.strip())
         if m:
-            return m.group(1), int(m.group(2)), bool(m.group(3))
+            return m.group(1), m.group(2)
     return None
+
+
+_DIGITS = str.maketrans({"S": "5", "s": "5", "O": "0", "o": "0", "l": "1", "I": "1", "|": "1", "B": "8"})
+
+
+def read_level(raw: str, before: int | None) -> int | None:
+    """The new level from a Level Up card's tail, or None when unsure. "5!" is sure. Without
+    the "!", its last digit may be the "!" misread, so the reading must be before + 1."""
+    sure = raw.endswith("!")
+    digits = raw.rstrip("!").translate(_DIGITS)
+    if not digits.isdigit():
+        return None
+    if sure:
+        return int(digits)
+    if before is None:
+        return None
+    candidates = [int(digits)] + ([int(digits[:-1])] if len(digits) > 1 else [])
+    return before + 1 if before + 1 in candidates else None
 
 
 def quest_text(screen: Screen) -> str | None:

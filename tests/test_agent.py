@@ -50,7 +50,7 @@ def make_agent(screens, ask=None, refuse=False, state=None, clock=None, notify=N
         sleep=lambda s: None,
         clock=clock or (lambda: 100.0),
         say=lambda s: None,
-        state=state if state is not None else State(),
+        state=state if state is not None else State(collection_read="2026-12-14T15:00:00+00:00"),
         notify=notify,
     )
     return agent, bridge
@@ -161,7 +161,7 @@ def test_run_log_hides_the_player_name(tmp_path):
 
 
 def test_species_seen_in_the_train_panel_are_not_captured_again():
-    state = State()
+    state = State(collection_read="earlier")
     state.saw("Mech")
     agent, bridge = make_agent(["train_select", "battle_turn"], model="none", state=state)
     agent.run()
@@ -176,7 +176,9 @@ def test_a_capture_is_remembered_by_the_next_run(tmp_path):
     first, _ = make_agent(["captured"], model="none", state=State.load(path))
     first.run()
     assert State.load(path).captured[0]["name"] == "Mech"
-    second, bridge = make_agent(["battle_turn"], model="none", state=State.load(path))
+    state = State.load(path)
+    state.collection_read = "earlier"  # so only ownership can stop the capture
+    second, bridge = make_agent(["battle_turn"], model="none", state=state)
     second.run()
     assert bridge.clicks == [center("battle_turn", "MGHTY BASH")]
 
@@ -220,7 +222,7 @@ def test_the_collection_scan_pages_to_the_end_and_back():
     assert {"Afterburn", "Blighted Dandylion", "Nero", "Rexie"} <= set(state.owned)
     assert state.owned["Afterburn"]["team"] and not state.owned["Nero"]["team"]
     assert agent.entry["scan"] == {"names": 18, "pages": 2, "ready": ["Aebex", "Nero"]}
-    assert agent.mem.sweep
+    assert agent.mem.sweep and state.collection_read is not None
 
 
 def test_a_page_that_repeats_ends_the_scan():
@@ -303,3 +305,18 @@ def test_waiting_through_a_long_turn_is_not_a_stuck_loop():
     agent, bridge = make_agent(["battle_wait"] * 10, model="none")
     result = agent.run()
     assert result["stopped"] == "reached the step limit (10)"
+
+
+def test_nothing_is_captured_before_the_whole_collection_is_read():
+    # The first live run read one page, missed two Mechs further down, and caught a third.
+    agent, bridge = make_agent(["battle_turn"], model="none", state=State())
+    agent.run()
+    assert bridge.clicks == [center("battle_turn", "MGHTY BASH")]
+
+
+def test_a_scan_cut_short_does_not_count_as_read():
+    state = State()
+    agent, _ = make_agent(["train_select", load_screen("battle_wait")[0]], model="none", state=state, scan=True,
+                          max_steps=1)  # fmt: skip
+    agent.run()
+    assert state.collection_read is None

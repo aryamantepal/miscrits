@@ -45,7 +45,7 @@ def test_collection_rows_on_the_first_page():
 
 
 def test_level_up_quest_and_rating(screens):
-    assert S.level_up(S.classify(*load_screen("level_up"))) == ("Stalkra", 2, False)
+    assert S.level_up(S.classify(*load_screen("level_up"))) == ("Stalkra", "2")
     assert S.quest_text(S.classify(*load_screen("quest"))) == "Capture 3 Miscrits from the Wild"
     assert S.captured_rating(S.classify(*load_screen("captured"))) == "A"
 
@@ -53,3 +53,12 @@ def test_level_up_quest_and_rating(screens):
 def test_the_list_ends_at_its_filler_rows():
     rows = S.collection_rows(S.classify(*load_screen("train_select")))
     assert not S.list_ended(rows) and S.bench_page(rows)[0] == ("Dark Subterhuge", None)
+
+
+@pytest.mark.parametrize("raw, before, level", [
+    ("5!", None, 5), ("S!", 4, 5),            # sure: the "!" is there
+    ("321", 31, 32), ("49", 3, 4), ("2", 1, 2),  # the "!" misread as a digit, or dropped
+    ("321", None, None), ("49", 40, None), ("?!", 3, None),
+])  # fmt: skip
+def test_level_readings(raw, before, level):
+    assert S.read_level(raw, before) == level

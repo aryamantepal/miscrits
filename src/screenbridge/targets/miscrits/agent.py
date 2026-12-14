@@ -322,9 +322,9 @@ class Agent:
             self.mem.train_clicked = False
         up = S.level_up(screen)
         if up:
-            name, level, certain = up
-            before = self.state.level(name)
-            if certain or (before is not None and level == before + 1):
+            name, raw = up
+            level = S.read_level(raw, self.state.level(name))
+            if level is not None:
                 self.state.saw(name, level)
                 if f"{name} {level}" not in self.mem.levels:
                     self.mem.levels.append(f"{name} {level}")
@@ -449,6 +449,8 @@ class Agent:
     def on_battle_turn(self, screen: S.Screen, shot: Capture) -> None:
         if not self.mem.in_battle:
             self._start_battle(screen)
+            if self.config.capture and not self.state.collection_read:
+                self.say("     no capture this battle: the whole collection hasn't been read yet")
         mem = self.mem
         if not mem.turn_passed and mem.moved_at and self.clock() - mem.moved_at < TURN_TIMEOUT_S:
             self.wait("the last move is still playing out")
@@ -550,6 +552,8 @@ class Agent:
                 ready |= {ln.text for ln in S.ready_rows(page)}
                 end = S.list_ended(rows) or S.bench_page(rows) == shown
                 shown = S.bench_page(rows)
+            if end or S.list_ended(S.collection_rows(screen)):
+                self.state.collection_read = datetime.now(UTC).isoformat(timespec="seconds")
             self._page(screen, S.LIST_UP, pages)
         except BridgeError as exc:
             self.entry["refused"] = str(exc)
@@ -567,6 +571,7 @@ class Agent:
             and (b["capture_chance"] or 0) >= self.config.capture_at
             and b["enemy"] not in self.mem.captured
             and not self.state.owns(b["enemy"])
+            and self.state.collection_read is not None  # else a "new" species may be owned
         )
 
     def _moved(self) -> None:

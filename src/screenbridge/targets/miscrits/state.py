@@ -3,7 +3,8 @@
     ~/.screenbridge/miscrits.json   (screenbridge play --state PATH to move it, or none)
 
 - owned: every miscrit seen in the player's collection or captured, with its level and
-  whether it was on the team when last seen. The agent doesn't capture these again.
+  whether it was on the team when last seen. The agent doesn't capture these again, and
+  captures nothing until collection_read says a scan reached the end of the list.
 - damage: what each ability did to each enemy species, the last DAMAGE_KEEP hits.
 - quests: daily quests the game reported as completed.
 - totals: runs, battles, wins, captures and trainings over all runs.
@@ -34,6 +35,7 @@ class State:
     damage: dict[str, dict[str, list[int]]] = field(default_factory=dict)
     quests: list[dict] = field(default_factory=list)
     totals: dict[str, int] = field(default_factory=dict)
+    collection_read: str | None = None  # when a scan last reached the end of the list
     path: Path | None = field(default=None, repr=False, compare=False)
 
     @classmethod
