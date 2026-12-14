@@ -13,6 +13,7 @@ The bridge itself works on any window. The game-specific code lives in [`src/scr
 | `key(keys, interval_ms=80)` | Presses keys in order, such as `["escape"]` or `["shift+tab", "return"]`. At most 16 per call. |
 | `move(x, y)` | Moves the cursor, for hover effects. |
 | `drag(x1, y1, x2, y2, button="left", duration_ms=300)` | Presses, moves and releases. |
+| `scroll(x, y, notches)` | Turns the mouse wheel over `x,y`: positive notches scroll down, negative up, at most 20. |
 
 **Coordinates.** `x,y` are pixels in the last screenshot, with the origin at the top left of the window frame (title bar included). The bridge handles Retina scaling. The screenshot is resampled to at most one pixel per point, and further down if the window is bigger than a vision model takes without resizing (1568 px on the long edge, about 1.15 megapixels). That way the image the model sees has the same pixel grid that `click` uses. If the window changes size, take a new screenshot.
 
@@ -93,28 +94,52 @@ A refused click returns an error that starts with `Refused:`. The guard has no o
 
 ### Local agent (Ollama)
 
-`screenbridge play` runs the game in a loop without Claude.
+`screenbridge play` plays the game on your Mac without Claude, so it uses none of your Claude usage.
 
 - **Each step:** take a screenshot, read the text on it, name the screen (overworld, battle, capture card, win summary, train panel, ...), then act.
 - **Fixed rules handle the routine:** dialogs, the free **TRAIN NOW** flow, and finding search spots. For search spots, stump-coloured blobs are hovered until the tooltip reads "Search for Miscrit".
-- **The model picks battle moves:** a local [Ollama](https://ollama.com) model chooses the next move from a menu of the buttons on screen, using the damage each ability did earlier in the run. It never makes up coordinates.
-- **Capture rules are in code:** "capture" is on the menu only when the chance is at least `--capture-at` (default 80%) and the species is new this run.
+- **The model picks battle moves:** a local [Ollama](https://ollama.com) model chooses the next move from a menu of the buttons on screen, using the damage each ability has done before. It never makes up coordinates. `--model none` uses a fixed rule instead: the ability with the best average damage.
+- **Capture rules are in code:** "capture" is on the menu only when the chance is at least `--capture-at` (default 80%) and you don't own the species yet.
+- **It reads your collection first:** at the start of a run it opens Train and scrolls the list to the end, noting every miscrit you own, its level, and which four are on the team.
+- **It remembers between runs:** owned species, damage by ability per enemy species, levels, quests completed and all-time totals go in `~/.screenbridge/miscrits.json` (`--state` moves it; `--state none` turns it off). Everything in it was read off the screen.
 
 ```sh
 ollama pull qwen3:8b                     # text-only is enough: the agent sends the screen as text
 uv run screenbridge play --battles 3     # logs to runs/<UTC time>-agent/
-uv run screenbridge play --model qwen3.8:27b-mlx --vision   # also send the screenshot
+uv run screenbridge play --battles 0 --minutes 120          # two hours, any number of battles
 uv run screenbridge play --model none    # rules only
 uv run screenbridge play --dry-run --max-steps 5            # read and decide, no input
 ```
 
+While it plays, the Mac stays awake (`caffeinate`), and `summary.json` is rewritten after every battle.
+
 The agent stops when any of these happens:
 
-- it has finished `--battles` battles or `--max-steps` steps;
+- it has finished `--battles` battles, or `--minutes` have passed (it stops back on the world map, never mid-battle);
+- it reaches the step limit (`--max-steps`, by default 60 per battle);
 - it loses a battle;
 - the paid capture-retry dialog opens;
-- it can't read about 25 screens in a row.
+- it repeats the same click 6 times, or can't read about 25 screens in a row.
+
+A popup it has no rule for gets 3 reads. Then, if it has exactly one plain button (Continue, Okay, OK, Close, Got it, Done), the agent presses it, and the paid-button guard checks that click too.
 
 Each step goes to `steps.jsonl`, with a half-size JPEG of the screen. The player name on battle summaries is blacked out and left out of the text.
 
-The game has to be in front when the agent starts. macOS can refuse to switch Spaces for a background process while you're using another app.
+The game has to be in front when the agent starts. macOS can refuse to switch Spaces for a background process while you're using another app. While it plays, it uses the real mouse and keyboard, so leave the Mac alone.
+
+### Progress messages
+
+`--notify` sends a short message when the run starts, every `--notify-every` battles (default 5), on each new capture and completed daily quest, and when it stops, with the reason:
+
+```sh
+uv run screenbridge notify imessage:+15551234567     # a test message first
+uv run screenbridge play --battles 0 --minutes 180 --notify imessage:+15551234567
+```
+
+| Target | How it's sent | Notes |
+|---|---|---|
+| `imessage:<phone or Apple ID>` | Messages on this Mac | Sent from your own account, so it shows up on your phone. The first send asks to let the terminal control Messages. |
+| `mail:<address>` | Mail on this Mac | Needs an account set up in Mail. The first send asks to let the terminal control Mail. |
+| `ntfy:<topic>` | A push through [ntfy.sh](https://ntfy.sh): subscribe to the topic in the ntfy phone app | ntfy's server sees the text, and anyone who knows the topic can read it, so pick a long, random topic. |
+
+A message that fails to send is printed and skipped; it never stops the run. The messages hold only game progress: battles, new species, trainings and quests.

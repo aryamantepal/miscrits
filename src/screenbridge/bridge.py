@@ -14,6 +14,7 @@ from .window import MatchBy, Window, bring_to_front, find_window, require_on_top
 
 
 MAX_WAIT_MS = 10_000
+MAX_SCROLL = 20
 
 
 def _check_ms(name: str, value: int) -> None:
@@ -83,6 +84,17 @@ class Bridge:
         require_on_top(window, point)
         events.move(point)
         return self._record("move", window, x=x, y=y, screen_point=point)
+
+    def scroll(self, x: float, y: float, notches: int) -> dict[str, Any]:
+        """Scroll the wheel over x,y. Unguarded: scrolling shows things, it can't buy them."""
+        if notches == 0 or abs(notches) > MAX_SCROLL:
+            raise BridgeError(f"notches must be between -{MAX_SCROLL} and {MAX_SCROLL} and not 0, got {notches}")
+        window = self._prepare()
+        point = to_screen(x, y, window.bounds)
+        bring_to_front(window)
+        require_on_top(window, point)
+        events.scroll(point, notches)
+        return self._record("scroll", window, x=x, y=y, notches=notches, screen_point=point)
 
     def drag(
         self, x1: float, y1: float, x2: float, y2: float, button: str = "left", duration_ms: int = 300

@@ -5,9 +5,9 @@ description: Play Miscrits (the macOS Steam game) through the miscrits MCP serve
 
 # Playing Miscrits through the MCP
 
-The `miscrits` MCP server (this repo, `screenbridge serve`) gives you `screenshot`, `click`, `move`, `key` and `drag` on the game window. Coordinates are pixels in the latest screenshot; the fullscreen capture is 1354x850. The positions below are from that size, and they are hints. Always read the current screenshot before you click.
+The `miscrits` MCP server (this repo, `screenbridge serve`) gives you `screenshot`, `click`, `move`, `key`, `scroll` and `drag` on the game window. Coordinates are pixels in the latest screenshot; the fullscreen capture is 1354x850. The positions below are from that size, and they are hints. Always read the current screenshot before you click.
 
-To grind for a long time without spending Claude turns on every step, suggest the local agent instead: `uv run screenbridge play --battles N` (see the README).
+To grind for a long time without spending Claude turns on every step, suggest the local agent instead: `uv run screenbridge play --battles 0 --minutes 120 --notify imessage:<their number>` (see the README). It remembers the collection and what each ability did between runs.
 
 ## Rules
 

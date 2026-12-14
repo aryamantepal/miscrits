@@ -1,0 +1,46 @@
+import pytest
+
+from screenbridge.notify import Notifier, NotifyError, _ntfy, parse
+
+
+def test_targets_are_checked_before_anything_is_sent():
+    assert parse("imessage:+15551234567") == ("imessage", "+15551234567")
+    assert parse("ntfy:my-topic") == ("ntfy", "my-topic")
+    for bad in ["sms:123", "imessage:", "nothing"]:
+        with pytest.raises(NotifyError):
+            Notifier([bad])
+
+
+def test_a_failed_send_is_reported_and_the_rest_still_go():
+    sent = []
+
+    def broken(address, title, body):
+        raise NotifyError("Messages is not signed in")
+
+    notifier = Notifier(["imessage:+1555", "ntfy:topic"],
+                        senders={"imessage": broken, "ntfy": lambda *a: sent.append(a)})  # fmt: skip
+    errors = notifier.send("Miscrits bot stopped", "done: 3 battles")
+    assert errors == ["imessage: Messages is not signed in"]
+    assert sent == [("topic", "Miscrits bot stopped", "done: 3 battles")]
+
+
+def test_ntfy_posts_the_body_with_the_title_header(monkeypatch):
+    seen = {}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def urlopen(request, timeout):
+        seen.update(url=request.full_url, data=request.data, title=request.get_header("Title"))
+        return Response()
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    _ntfy("my-topic", "New miscrit: Nessy \u2605", "rating B")
+    assert seen == {"url": "https://ntfy.sh/my-topic", "data": b"rating B", "title": "New miscrit: Nessy ?"}

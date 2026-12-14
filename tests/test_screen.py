@@ -33,3 +33,18 @@ def test_summary_name_line_is_found_for_redaction():
              Line("someplayer", 480, 272, 60, 16), Line("+18xp", 442, 314, 56, 18)]  # fmt: skip
     screen = S.classify(lines, 1354, 850)
     assert [ln.text for ln in S.summary_name_lines(screen)] == ["someplayer"]
+
+
+def test_collection_rows_on_the_first_page():
+    rows = S.collection_rows(S.classify(*load_screen("train_select")), top=True)
+    names = [r.name for r in rows]
+    assert names[:5] == ["Afterburn", "Ancestrike", "Stalkra", "Aebex", "Dark Subterhuge"]
+    assert "Blighted Dandylion" in names and "Filters" not in names
+    assert [r.team for r in rows[:5]] == [True, True, True, True, False]
+    assert rows[0].level == 31
+
+
+def test_level_up_quest_and_rating(screens):
+    assert S.level_up(S.classify(*load_screen("level_up"))) == ("Stalkra", 2, False)
+    assert S.quest_text(S.classify(*load_screen("quest"))) == "Capture 3 Miscrits from the Wild"
+    assert S.captured_rating(S.classify(*load_screen("captured"))) == "A"

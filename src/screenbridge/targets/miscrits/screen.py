@@ -143,11 +143,72 @@ def captured_name(screen: Screen) -> str | None:
     return max(above, key=lambda ln: ln.y).text.strip() if above else None
 
 
-def owned_names(screen: Screen) -> list[str]:
-    """Miscrit names in the Train panel's list column (the team and part of the collection)."""
-    names = []
-    for ln in screen.find_all(_NAME, (0.28, 0.2, 0.4, 0.8)):
+def captured_rating(screen: Screen) -> str | None:
+    rating = screen.find(r"^rating")
+    if rating is None:
+        return None
+    m = re.search(r"rating\s*:?\s*([A-F][+-]?|S[+-]?)", rating.text, re.IGNORECASE)
+    return m.group(1).upper() if m else None
+
+
+def level_up(screen: Screen) -> tuple[str, int, bool] | None:
+    """(name, level, certain) from "Stalkra is now level 5!". Certain only with the "!":
+    the OCR has read "4!" as "49", and it sometimes drops the "!" altogether."""
+    for ln in screen.find_all(r"is now level"):
+        m = re.match(r"^(.+?) is now level (\d+)(!?)$", ln.text.strip())
+        if m:
+            return m.group(1), int(m.group(2)), bool(m.group(3))
+    return None
+
+
+def quest_text(screen: Screen) -> str | None:
+    """The quest named on a "Daily Quest Completed" popup, its wrapped lines joined."""
+    head = screen.find(r"quest completed")
+    if head is None:
+        return None
+    body = [
+        ln for ln in screen.lines
+        if 10 <= ln.y - head.y <= 90 and abs(ln.x - head.x) < 40 and not re.search(r"complete!?$|^okay$", ln.text, re.I)
+    ]  # fmt: skip
+    return " ".join(ln.text.strip() for ln in sorted(body, key=lambda ln: ln.y)) or None
+
+
+# Over the Train panel's list, for the scroll wheel; the list and the team it starts with.
+COLLECTION_LIST = (0.33, 0.5)
+_LIST = (0.28, 0.2, 0.42, 0.8)
+TEAM_SIZE = 4
+_NOT_NAMES = ("xp", "filters", "ready", "choose", "my miscrits")
+
+
+@dataclass
+class Row:
+    name: str | None  # None for an empty team slot ("Capture more Miscrits!")
+    level: int | None
+    team: bool | None  # known only on the list's first page, where the team comes first
+    line: Line
+
+
+def collection_rows(screen: Screen, top: bool) -> list[Row]:
+    """The rows of the Train panel's list (the player's miscrits), top to bottom."""
+    slots: list[tuple[Line, str | None]] = []
+    for ln in screen.find_all(r".", _LIST):
         text = ln.text.strip()
-        if text.lower() not in {"xp", "filters", "ready to train"} and not text.lower().startswith(("capture", "choose")):
-            names.append(text)
-    return names
+        low = text.lower()
+        if low.startswith("capture more"):
+            slots.append((ln, None))
+        elif re.match(_NAME, text) and not low.startswith(_NOT_NAMES):
+            slots.append((ln, text))
+    slots.sort(key=lambda slot: slot[0].y)
+    return [
+        Row(name, _level_near(screen, ln), (i < TEAM_SIZE) if top else None, ln)
+        for i, (ln, name) in enumerate(slots)
+    ]
+
+
+def _level_near(screen: Screen, name: Line) -> int | None:
+    """The level badge sits on the portrait's corner, just left of and below the name."""
+    for ln in screen.lines:
+        if re.fullmatch(r"\d{1,3}", ln.text.strip()) and name.x - 30 <= ln.center[0] <= name.x + 2:
+            if 12 <= ln.y - name.y <= 40:
+                return int(ln.text)
+    return None

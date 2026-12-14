@@ -9,11 +9,13 @@ from screenbridge.ocr import Line
 from screenbridge.ollama import OllamaError
 from screenbridge.targets.miscrits import screen as S
 from screenbridge.targets.miscrits.agent import Agent, Config, RunLog
+from screenbridge.targets.miscrits.state import State
 
 
 class FakeBridge:
     def __init__(self, refuse: bool = False):
         self.clicks: list[tuple[float, float]] = []
+        self.scrolls: list[int] = []
         self.refuse = refuse
 
     def screenshot(self):
@@ -30,18 +32,26 @@ class FakeBridge:
     def key(self, keys, interval_ms=80):
         pass
 
+    def scroll(self, x, y, notches):
+        self.scrolls.append(notches)
 
-def make_agent(screen_names, ask=None, refuse=False, **config):
-    queue = [load_screen(n)[0] for n in screen_names]
+
+def make_agent(screens, ask=None, refuse=False, state=None, clock=None, notify=None, **config):
+    """screens: fixture names, or lists of Lines for made-up screens."""
+    queue = [load_screen(n)[0] if isinstance(n, str) else n for n in screens]
+    config.setdefault("max_steps", len(queue))
+    config.setdefault("scan", False)
     bridge = FakeBridge(refuse)
     agent = Agent(
         bridge,
-        Config(max_steps=len(queue), **config),
+        Config(**config),
         read=lambda png: queue.pop(0),
         ask=ask or (lambda *a, **k: pytest.fail("the model should not be asked")),
         sleep=lambda s: None,
-        clock=lambda: 100.0,
+        clock=clock or (lambda: 100.0),
         say=lambda s: None,
+        state=state if state is not None else State(),
+        notify=notify,
     )
     return agent, bridge
 
@@ -107,9 +117,10 @@ def test_a_win_counts_and_leads_to_the_train_panel():
 
 
 def test_the_agent_stops_after_its_battles():
-    agent, bridge = make_agent(["overworld"], model="none", battles=0)
+    agent, bridge = make_agent(["overworld"], model="none", battles=2)
+    agent.mem.battles = 2
     result = agent.run()
-    assert result["stopped"] == "done: 0 battles" and bridge.clicks == []
+    assert result["stopped"] == "done: 2 battles" and bridge.clicks == []
 
 
 def test_a_refused_click_is_logged_and_play_goes_on(tmp_path):
@@ -117,7 +128,7 @@ def test_a_refused_click_is_logged_and_play_goes_on(tmp_path):
     result = agent.run()
     steps = [json.loads(line) for line in (tmp_path / "steps.jsonl").read_text().splitlines()]
     assert steps[0]["refused"] == "Refused: test"
-    assert result["stopped"] == "reached --max-steps 2"
+    assert result["stopped"] == "reached the step limit (2)"
 
 
 def test_dry_run_sends_no_input():
@@ -150,14 +161,113 @@ def test_run_log_hides_the_player_name(tmp_path):
 
 
 def test_species_seen_in_the_train_panel_are_not_captured_again():
-    agent, bridge = make_agent(["train_select", "battle_turn"], model="none")
-    agent.mem.owned.add("Mech")
+    state = State()
+    state.saw("Mech")
+    agent, bridge = make_agent(["train_select", "battle_turn"], model="none", state=state)
     agent.run()
-    assert {"Afterburn", "Stalkra", "Aebex", "Terrapig"} <= agent.mem.owned
+    assert {"Afterburn", "Stalkra", "Aebex", "Terrapig"} <= set(state.owned)
+    assert state.owned["Afterburn"] == {"seen": state.owned["Afterburn"]["seen"], "level": 31, "team": True}
+    assert state.owned["Terrapig"]["team"] is False
     assert bridge.clicks[-1] == center("battle_turn", "MGHTY BASH")  # attack, not capture
+
+
+def test_a_capture_is_remembered_by_the_next_run(tmp_path):
+    path = tmp_path / "state.json"
+    first, _ = make_agent(["captured"], model="none", state=State.load(path))
+    first.run()
+    assert State.load(path).captured[0]["name"] == "Mech"
+    second, bridge = make_agent(["battle_turn"], model="none", state=State.load(path))
+    second.run()
+    assert bridge.clicks == [center("battle_turn", "MGHTY BASH")]
+
+
+def test_damage_carries_over_and_drives_the_rules():
+    state = State()
+    state.hit("Mech", "BRIMSTONE", 9)
+    state.hit("Mech", "MGHTY BASH", 63)
+    agent, bridge = make_agent(["battle_turn"], model="none", state=state, capture=False)
+    agent.run()
+    assert bridge.clicks == [center("battle_turn", "MGHTY BASH")]
+
+
+def page(*names_at):
+    """A scrolled page of the Train panel list: (name, y) pairs, plus the panel heading."""
+    lines = [Line("Choose a Miscrit to Train", 344, 168, 170, 18)]
+    return lines + [Line(name, 404, y, 8 * len(name), 12) for name, y in names_at]
+
+
+def test_the_collection_scan_scrolls_to_the_end_and_back():
+    more = page(("Dandylion", 300), ("Nessy", 346), ("Rexie", 392))
+    state = State()
+    agent, bridge = make_agent(["train_select", more, more, more], model="none", state=state, scan=True, max_steps=1)
+    agent.run()
+    assert bridge.scrolls == [3, 3, 3, -9]
+    assert {"Afterburn", "Blighted Dandylion", "Nessy", "Rexie"} <= set(state.owned)
+    assert agent.entry["scan"] == {"names": 12, "scrolls": 3, "list_moved": True}
+    assert agent.mem.scanned and bridge.clicks == []
+
+
+def test_a_time_limit_stops_on_the_overworld():
+    times = iter([0.0])
+    agent, bridge = make_agent(["overworld"], model="none", battles=0, minutes=1,
+                               clock=lambda: next(times, 61.0))  # fmt: skip
+    result = agent.run()
+    assert result["stopped"] == "done: 1 minutes" and bridge.clicks == []
+
+
+def test_an_unfamiliar_popup_with_one_plain_button_is_dismissed():
+    popup = [Line("Something new happened", 500, 300, 200, 20), Line("Here is a reward", 500, 340, 200, 20),
+             Line("Well done", 500, 380, 100, 20), Line("Continue", 640, 500, 80, 20)]  # fmt: skip
+    agent, bridge = make_agent([popup] * 3, model="none")
+    agent.run()
+    assert bridge.clicks == [(680, 510)]
+
+
+def test_an_unfamiliar_popup_with_two_buttons_is_left_alone():
+    popup = [Line("Something new happened", 500, 300, 200, 20), Line("Okay", 500, 500, 80, 20),
+             Line("Well done", 500, 380, 100, 20), Line("Close", 640, 500, 80, 20)]  # fmt: skip
+    agent, bridge = make_agent([popup] * 4, model="none")
+    agent.run()
+    assert bridge.clicks == []
+
+
+def test_levels_are_kept_only_when_the_reading_is_sure():
+    state = State()
+    state.saw("Stalkra", level=1)  # the fixture says "Stalkra is now level 2", without the "!"
+    agent, _ = make_agent(["level_up"], model="none", state=state)
+    agent.run()
+    assert state.level("Stalkra") == 2 and agent.mem.levels == ["Stalkra 2"]
+    state.saw("Stalkra", level=40)  # 2 can't follow 40: a misread
+    agent, _ = make_agent(["level_up"], model="none", state=state)
+    agent.run()
+    assert state.level("Stalkra") == 40
+
+
+def test_notifications_on_start_capture_battles_and_stop():
+    sent = []
+    agent, _ = make_agent(["battle_turn", "captured", "win", "quest"], model="none", notify_every=1,
+                          notify=lambda title, body: sent.append(title) or [])  # fmt: skip
+    agent.run()
+    assert sent == ["Miscrits bot started", "New miscrit: Mech (rating A)", "Miscrits bot: 1 battles",
+                    "Daily quest done", "Miscrits bot stopped"]  # fmt: skip
+
+
+def test_the_summary_is_saved_after_each_battle(tmp_path):
+    agent, _ = make_agent(["battle_wait", "win"], model="none", run_dir=tmp_path, battles=0, max_steps=None)
+    agent.config.max_steps = 2
+    agent.run()
+    assert json.loads((tmp_path / "summary.json").read_text())["battles"] == 1
 
 
 def test_waiting_through_a_long_turn_is_not_a_stuck_loop():
     agent, bridge = make_agent(["battle_wait"] * 10, model="none")
     result = agent.run()
-    assert result["stopped"] == "reached --max-steps 10"
+    assert result["stopped"] == "reached the step limit (10)"
+
+
+def test_a_list_that_never_moves_is_not_scrolled_back():
+    same = S.classify(*load_screen("train_select")).lines
+    agent, bridge = make_agent(["train_select", same, same], model="none", scan=True, max_steps=1)
+    agent.run()
+    assert bridge.scrolls == [3, 3]
+    assert agent.entry["scan"]["list_moved"] is False

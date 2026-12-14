@@ -1,4 +1,4 @@
-"""MCP server exposing screenshot, click, key, move and drag for one window."""
+"""MCP server exposing screenshot, click, key, move, scroll and drag for one window."""
 
 import json
 import sys
@@ -76,6 +76,12 @@ def build_server(bridge: Bridge) -> MCPServer:
     def move(x: float, y: float) -> TextContent:
         """Move the cursor to x,y in screenshot pixels, for hover effects."""
         return _text(_run(lambda: bridge.move(x, y)))
+
+    @server.tool(annotations=action, structured_output=False)
+    def scroll(x: float, y: float, notches: int) -> TextContent:
+        """Turn the mouse wheel over x,y in screenshot pixels, for scrolling lists.
+        Positive notches scroll down, negative up; at most 20 either way."""
+        return _text(_run(lambda: bridge.scroll(x, y, notches)))
 
     @server.tool(annotations=action, structured_output=False)
     def drag(
