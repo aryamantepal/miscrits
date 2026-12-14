@@ -10,7 +10,8 @@ from screenbridge.targets.miscrits import screen as S
     ("captured", "captured"), ("win", "win"), ("quest", "quest"), ("train_paid", "train_panel"),
     ("train_free", "train_panel"), ("level_up", "level_up"), ("loading", "loading"),
     ("new_ability", "new_ability"), ("team_p1", "team_panel"), ("team_last", "team_panel"),
-    ("team_sliding", "team_panel"), ("team_drop", "team_panel"),
+    ("team_sliding", "team_panel"), ("team_drop", "team_panel"), ("questboard_claim", "questboard"),
+    ("questboard_open", "questboard"), ("quest_story", "quest"),
 ])  # fmt: skip
 def test_real_screens_are_named(name, state):
     assert S.classify(*load_screen(name)).state == state
@@ -71,3 +72,10 @@ def test_ready_rows_survive_ocr_spacing(text):
     lines = [Line("Choose a Miscrit to Train", 344, 168, 170, 18), Line("Stalkra", 404, 290, 48, 10),
              Line(text, 428, 310, 96, 16)]  # fmt: skip
     assert [ln.text for ln in S.ready_rows(S.classify(lines, 1354, 850))] == ["Stalkra"]
+
+
+def test_questboard_chapters():
+    done, open_ = S.classify(*load_screen("questboard_claim")), S.classify(*load_screen("questboard_open"))
+    assert S.chapter_claimable(done) and not S.chapter_claimable(open_)
+    assert S.chapter_title(done) == "A New Beginning" and S.chapter_title(open_) == "The Road to Mount Gemma"
+    assert S.quest_text(S.classify(*load_screen("quest_story"))) == "Power Up! Equip a Relic on a Miscrit"

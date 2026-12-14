@@ -45,6 +45,7 @@ def make_agent(screens, ask=None, refuse=False, state=None, clock=None, notify=N
     queue = [load_screen(n)[0] if isinstance(n, str) else n for n in screens]
     config.setdefault("max_steps", len(queue))
     config.setdefault("scan", False)
+    config.setdefault("claim", False)
     bridge = FakeBridge(refuse)
     agent = Agent(
         bridge,
@@ -361,3 +362,14 @@ def test_rotation_closes_the_panel_when_no_swap_helps():
     agent, bridge = make_agent(["team_last"], model="none", rotate=True)
     agent.run()
     assert bridge.clicks == [(round(T.CLOSE[0] * 1354), round(T.CLOSE[1] * 850))] and bridge.drags == []
+
+
+def test_a_finished_chapter_is_claimed_and_an_open_one_closed():
+    sent = []
+    agent, bridge = make_agent(["overworld", "questboard_claim", "questboard_open"], model="none", claim=True,
+                               notify=lambda title, body, image: sent.append((title, body)) or [])  # fmt: skip
+    agent.run()
+    point = lambda f: (round(f[0] * 1354), round(f[1] * 850))  # noqa: E731
+    assert bridge.clicks == [point(S.QUESTBOARD), center("questboard_claim", "Claim"), point(S.QUESTBOARD_CLOSE)]
+    assert agent.mem.claimed == ["A New Beginning"] and not agent.mem.quest_check
+    assert ("Story chapter reward claimed", "A New Beginning") in sent

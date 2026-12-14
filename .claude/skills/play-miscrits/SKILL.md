@@ -39,4 +39,6 @@ To grind for a long time without spending Claude turns on every step, suggest th
    - Click **Save**.
    - Low-level team members become READY TO TRAIN almost every battle.
 
+7. **Quests:** a red dot on **Questboard** means a finished story chapter: open it and press **Claim**, then **Continue**. "Quest Completed" popups queue up; press **Okay** on each, and don't click again after the last one, because that click walks the player. **Daily Quests** (the scroll above Questboard) lists today's tasks. Never press **Get More Relics / Relic Shop**, and don't equip a relic into a slot that already holds one: the game destroys the old relic.
+
 The full controls reference, with evidence, is in `docs/controls.md`.

@@ -13,6 +13,9 @@ from ...ocr import Line
 TRAIN_PANEL_CLOSE = (0.7363, 0.1788)
 # Where the camera keeps the player in the overworld.
 PLAYER = (0.51, 0.45)
+# The Questboard (story quests): its icon in the left bar, and the open book's X.
+QUESTBOARD = (0.0369, 0.4588)
+QUESTBOARD_CLOSE = (0.5598, 0.2741)
 
 _STATES = [
     # (state, every pattern must match some line)
@@ -22,8 +25,11 @@ _STATES = [
     ("capture_used", [r"already used|attempt for"]),
     ("quest", [r"quest completed"]),
     ("win", [r"^you win!?$"]),
-    ("lose", [r"you lose|you lost|defeat"]),
-    ("new_ability", [r"new abilit|has learned \d+ new"]),
+    # Whole lines only: quest text like "Defeat the Magicite Novice" isn't a lost battle.
+    ("lose", [r"^(you lose|you lost|defeat|defeated)!?$"]),
+    ("new_ability", [r"^new abilities!?$|has learned \d+ new"]),
+    ("chapter_complete", [r"rewards have been added"]),
+    ("questboard", [r"story quest"]),
     ("team_panel", [r"change the order of your party"]),
     ("train_panel", [r"choose a miscrit to train"]),
     ("battle_turn", [r"it'?s your turn", r"^abilities$"]),
@@ -145,6 +151,18 @@ def captured_name(screen: Screen) -> str | None:
     return max(above, key=lambda ln: ln.y).text.strip() if above else None
 
 
+def chapter_claimable(screen: Screen) -> bool:
+    """A finished chapter says "Chapter complete! Claim your rewards"; an open one says
+    "Complete all 6 steps in this chapter to earn:". The Claim button shows in both."""
+    return screen.find(r"claim your rewards|claim to begin") is not None
+
+
+def chapter_title(screen: Screen) -> str | None:
+    head = screen.find(r"story quest")
+    above = [ln for ln in screen.lines if 20 <= head.y - ln.y <= 70] if head else []
+    return max(above, key=lambda ln: ln.h).text.strip() if above else None
+
+
 def captured_rating(screen: Screen) -> str | None:
     rating = screen.find(r"^rating")
     if rating is None:
@@ -189,9 +207,11 @@ def quest_text(screen: Screen) -> str | None:
     head = screen.find(r"quest completed")
     if head is None:
         return None
+    # Daily popups put the task under the heading; story ones put a title to its right.
     body = [
         ln for ln in screen.lines
-        if 10 <= ln.y - head.y <= 90 and abs(ln.x - head.x) < 40 and not re.search(r"complete!?$|^okay$", ln.text, re.I)
+        if 10 <= ln.y - head.y <= 90 and -60 <= ln.x - head.x <= 300
+        and not re.search(r"complete!?$|^okay$|^\d+$", ln.text, re.I)
     ]  # fmt: skip
     return " ".join(ln.text.strip() for ln in sorted(body, key=lambda ln: ln.y)) or None
 

@@ -76,6 +76,7 @@ class Config:
     capture_at: int = 80
     scan: bool = True  # read the whole collection on the first Train panel visit
     rotate: bool = False  # swap low-level miscrits into team slots 2-4 (see team.py)
+    claim: bool = True  # claim finished story chapters' rewards on the Questboard (free)
     dry_run: bool = False
     run_dir: Path | None = None
     state_path: Path | None = None
@@ -106,6 +107,8 @@ class Memory:
     team_seen: tuple | None = None
     team_dropped: bool = False  # a swap is on the panel, waiting for Save
     swaps: list[str] = field(default_factory=list)
+    quest_check: bool = False  # open the Questboard at the next overworld screen
+    claimed: list[str] = field(default_factory=list)  # story chapters claimed this run
     unknown: int = 0  # unread screens in a row
     in_battle: bool = False
     capture_used: bool = False
@@ -208,6 +211,7 @@ class Agent:
         self.mem.started = self.clock()
         self.mem.train_check = self.config.scan  # open Train first: read the collection
         self.mem.rotate_check = self.config.rotate
+        self.mem.quest_check = self.config.claim
         self.state.count("runs")
         self.notify("Miscrits bot started", self._plan())
         limit = self.config.step_limit()
@@ -237,7 +241,7 @@ class Agent:
         return {
             "stopped": m.stop, "minutes": self._minutes(), "battles": m.battles, "wins": m.wins,
             "captured": m.captured, "trained": m.trained, "levels": m.levels, "quests": m.quests,
-            "owned": len(self.state.owned), "swaps": m.swaps, "damage": m.damage,
+            "owned": len(self.state.owned), "swaps": m.swaps, "chapters": m.claimed, "damage": m.damage,
         }  # fmt: skip
 
     def checkpoint(self) -> None:
@@ -361,8 +365,27 @@ class Agent:
         if text and text not in self.mem.quests:
             self.mem.quests.append(text)
             self.state.quest_done(text)
-            self.notify("Daily quest done", text)
+            daily = screen.find(r"daily quest completed") is not None
+            self.notify("Daily quest done" if daily else "Story quest step done", text)
+            self.mem.quest_check = self.config.claim  # it may have finished a chapter
         self._dismiss(screen, r"^okay$|^ok$", "Okay")
+
+    def on_questboard(self, screen: S.Screen, shot: Capture) -> None:
+        if S.chapter_claimable(screen):
+            claim = screen.find(r"^claim$")
+            title = S.chapter_title(screen) or "a chapter"
+            if claim and self.click_line(claim, f"Claim ({title})"):
+                if title not in self.mem.claimed:
+                    self.mem.claimed.append(title)
+                    self.notify("Story chapter reward claimed", title)
+            elif not claim:
+                self.wait("no Claim button read yet")
+            return
+        self.mem.quest_check = False  # nothing to claim: the current chapter is still open
+        self.click(*screen.at(*S.QUESTBOARD_CLOSE), "close the Questboard")
+
+    def on_chapter_complete(self, screen: S.Screen, shot: Capture) -> None:
+        self._dismiss(screen, r"^continue$", "Continue")
 
     def on_captured(self, screen: S.Screen, shot: Capture) -> None:
         name = S.captured_name(screen)
@@ -558,6 +581,11 @@ class Agent:
             self.click(*screen.at(*T.OPEN), "My Miscrits (team rotation)")
             if self.config.dry_run:
                 mem.rotate_check = False
+            return
+        if mem.quest_check:
+            self.click(*screen.at(*S.QUESTBOARD), "Questboard (claim finished chapters)")
+            if self.config.dry_run:
+                mem.quest_check = False
             return
         if self.config.battles and mem.battles >= self.config.battles:
             mem.stop = f"done: {mem.battles} battles"
