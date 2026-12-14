@@ -250,7 +250,7 @@ def test_the_sweep_trains_ready_bench_rows_page_by_page():
     agent.run()
     nero = next(ln for ln in second if ln.text == "Nero")
     close = tuple(round(v) for v in (S.TRAIN_PANEL_CLOSE[0] * 1354, S.TRAIN_PANEL_CLOSE[1] * 850))
-    assert bridge.clicks == [DOWN, tuple(round(v) for v in nero.center), close]
+    assert bridge.clicks == [DOWN, (round(nero.center[0]), round(nero.y + 1)), close]  # the name's top edge
     assert not agent.mem.sweep and agent.mem.page == 0
 
 
