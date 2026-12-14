@@ -36,6 +36,7 @@ from ...ocr import Line, recognize
 from . import screen as S
 from . import spots
 from . import team as T
+from .guard import BUTTON_MARGIN
 from .runlog import RunLog
 from .state import State
 
@@ -57,6 +58,7 @@ SEARCH_TIMEOUT_S = 6.0  # a search spot that starts no battle by then is on cool
 TURN_TIMEOUT_S = 8.0  # wait this long for a clicked move to play out
 MAX_IDLE = 25  # consecutive unknown or loading screens before giving up
 MAX_REPEAT = 6  # the same action on the same screen this many times in a row: stuck
+MAX_REFUSED = 12  # this many refused clicks in a row: the guard won't let play go on
 SPOT_TRIES = 6  # candidates hovered per search attempt
 STEPS_PER_BATTLE = 60  # the default step limit; a battle took about 20 steps in the logs
 UNKNOWN_DISMISS_AFTER = 3  # unread screens in a row before trying their one plain button
@@ -123,6 +125,7 @@ class Memory:
     turn_passed: bool = True  # the screen left "It's your turn!" since that click
     idle: int = 0
     repeat: tuple[str, int] = ("", 0)  # (state + action + point, times in a row)
+    refused: int = 0  # refused clicks in a row
     train_clicked: bool = False
     stop: str | None = None
 
@@ -133,6 +136,20 @@ def menu_schema(ids: list[str]) -> dict:
         "properties": {"action": {"type": "string", "enum": ids}, "reason": {"type": "string"}},
         "required": ["action", "reason"],
     }
+
+
+def _clear_point(screen: S.Screen, line: Line) -> tuple[float, float]:
+    """A point on line's row, as far from the text below it as can be. A Train row's short
+    name sits just above the XP bar's "XP" label, which flickers in and out of the OCR
+    while the bar shimmers. With the click at the name's middle, the guard saw that label
+    come and go under it and refused the click, even on reads that had missed the label.
+    So the name's top edge goes first, then any point no other text's margin reaches."""
+    others = [o for o in screen.lines if o is not line]
+    cx, cy = line.x + line.w / 2, line.y + line.h / 2
+    for x, y in [(cx, line.y + 1), (cx, cy), (line.x + line.w + 6, line.y + 1)]:
+        if not any(o.contains(x, y, *BUTTON_MARGIN) for o in others):
+            return x, y
+    return cx, cy
 
 
 class Agent:
@@ -261,6 +278,14 @@ class Agent:
         # and MAX_IDLE and SEARCH_TIMEOUT_S already bound it.
         if self.entry.get("action", "wait") == "wait":
             return
+        # A refused click did nothing, so it isn't a repeat: the screen was still moving.
+        # Refusals have their own, longer limit.
+        if "refused" in self.entry:
+            self.mem.refused += 1
+            if self.mem.refused >= MAX_REFUSED:
+                self.mem.stop = f"refused {self.mem.refused} times in a row: {self.entry['refused']}"
+            return
+        self.mem.refused = 0
         key = f"{screen.state} {self.entry['action']} {self.entry.get('point')}"
         last, count = self.mem.repeat
         count = count + 1 if key == last else 1
@@ -431,7 +456,8 @@ class Agent:
             return
         ready = S.ready_rows(screen)
         if ready:  # re-read this page after each one: training re-sorts the list
-            self.click_line(ready[0], f"{ready[0].text} (ready to train)")
+            x, y = _clear_point(screen, ready[0])
+            self.click(x, y, f"{ready[0].text} (ready to train)")
             return
         if self.mem.sweep and self._next_page(screen, rows):
             return

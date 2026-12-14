@@ -419,3 +419,17 @@ def test_a_recorded_hand_click_logs_the_screen_before_and_after(tmp_path, monkey
     record = json.loads((tmp_path / "steps.jsonl").read_text())
     assert result["next_state"] == "battle" and record["actor"] == "cli"
     assert (record["state"], record["next_state"], record["why"]) == ("quest", "battle", "Okay")
+
+
+def test_a_ready_row_is_clicked_clear_of_the_flickering_xp_label():
+    from screenbridge.targets.miscrits.agent import _clear_point
+
+    lines = [Line("Mech", 404, 242, 36, 12), Line("XP", 400, 260, 18, 16), Line("READY TO TRAIN", 428, 264, 96, 16)]
+    assert _clear_point(S.classify(lines, 1354, 850), lines[0]) == (422, 243)  # above the label's margin
+    assert _clear_point(S.classify(lines[::2], 1354, 850), lines[0]) == (422, 243)  # a read without it too
+
+
+def test_refused_clicks_are_not_repeats_but_have_their_own_limit():
+    agent, _ = make_agent(["quest"] * 14, model="none", refuse=True, max_steps=14)
+    result = agent.run()
+    assert result["stopped"].startswith("refused 12 times in a row")
