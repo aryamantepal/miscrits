@@ -20,6 +20,7 @@ from PIL import Image
 
 from screenbridge.bridge import Bridge
 from screenbridge.errors import BridgeError
+from screenbridge.window import activate_app
 
 TITLE = "screenbridge-selftest"
 SPACE_KEYCODE = 0x31
@@ -39,7 +40,9 @@ def red_center(png: bytes) -> tuple[float, float]:
     return sum(xs) / len(xs), sum(ys) / len(ys)
 
 
-def wait_for_window(bridge: Bridge, timeout_s: float = 10) -> None:
+def wait_for_window(bridge: Bridge, pid: int, timeout_s: float = 20) -> None:
+    """Wait for the test window, activating its process: launched from a terminal while a
+    fullscreen app is in front, it opens in another Space and stays there."""
     deadline = time.monotonic() + timeout_s
     while True:
         try:
@@ -49,7 +52,8 @@ def wait_for_window(bridge: Bridge, timeout_s: float = 10) -> None:
         except BridgeError:
             if time.monotonic() > deadline:
                 raise
-            time.sleep(0.2)
+            activate_app(pid)
+            time.sleep(0.5)
 
 
 def main() -> int:
@@ -59,7 +63,7 @@ def main() -> int:
         proc = subprocess.Popen([sys.executable, str(window_script), str(log_path)])
         try:
             bridge = Bridge(TITLE, by="title")
-            wait_for_window(bridge)
+            wait_for_window(bridge, proc.pid)
             shot = bridge.screenshot()
             x, y = red_center(shot.png)
             print(f"screenshot {shot.width}x{shot.height}, {shot.capture_px_per_point:g} capture px/pt;"
