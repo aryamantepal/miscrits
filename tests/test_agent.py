@@ -242,7 +242,7 @@ def test_the_sweep_trains_ready_bench_rows_page_by_page():
     agent.run()
     nero = next(ln for ln in second if ln.text == "Nero")
     close = tuple(round(v) for v in (S.TRAIN_PANEL_CLOSE[0] * 1354, S.TRAIN_PANEL_CLOSE[1] * 850))
-    assert bridge.clicks == [DOWN, tuple(round(v) for v in nero.center), UP, close]
+    assert bridge.clicks == [DOWN, tuple(round(v) for v in nero.center), close]
     assert not agent.mem.sweep and agent.mem.page == 0
 
 
@@ -320,3 +320,14 @@ def test_a_scan_cut_short_does_not_count_as_read():
                           max_steps=1)  # fmt: skip
     agent.run()
     assert state.collection_read is None
+
+
+def test_hp_with_a_stray_dot_still_records_damage():
+    # runs/2026-12-14T1549Z-agent: Mech's HP read "21/92.", and both hits went unrecorded.
+    lines = [ln for ln in load_screen("battle_turn")[0] if not ("/" in ln.text and ln.x > 800)]
+    turn = [*lines, Line("21/92.", 1180, 40, 50, 12)]
+    agent, _ = make_agent([turn], model="none", capture=False)
+    agent.mem.in_battle = True
+    agent.mem.last_move = {"enemy": "Mech", "ability": "MGHTY BASH", "hp_before": (92, 92)}
+    agent.run()
+    assert agent.mem.damage[0] == {"enemy": "Mech", "ability": "MGHTY BASH", "damage": 71}

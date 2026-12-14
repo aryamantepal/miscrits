@@ -422,13 +422,12 @@ class Agent:
         self.click(*screen.at(*S.TRAIN_PANEL_CLOSE), "close Train panel")
 
     def _next_page(self, screen: S.Screen, rows: list[S.Row]) -> bool:
-        """Page the bench down for the sweep. At the end, go back to the top and say so."""
+        """Page the bench down for the sweep; False at the end. The panel reopens at the top of
+        the list, so there's no paging back up."""
         mem = self.mem
         shown = S.bench_page(rows)
         if S.list_ended(rows) or shown == mem.page_seen or mem.page >= LIST_MAX_PAGES:
-            mem.sweep, mem.page_seen = False, None
-            self._page(screen, S.LIST_UP, mem.page)
-            mem.page = 0
+            mem.sweep, mem.page_seen, mem.page = False, None, 0
             return False
         mem.page_seen = shown
         mem.page += 1

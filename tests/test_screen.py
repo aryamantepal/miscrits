@@ -56,9 +56,10 @@ def test_the_list_ends_at_its_filler_rows():
 
 
 @pytest.mark.parametrize("raw, before, level", [
-    ("5!", None, 5), ("S!", 4, 5),            # sure: the "!" is there
-    ("321", 31, 32), ("49", 3, 4), ("2", 1, 2),  # the "!" misread as a digit, or dropped
+    ("5!", None, 5), ("S!", 4, 5), ("7.", 6, 7),     # read cleanly, or "!" as "."
+    ("321", 31, 32), ("49", 3, 4), ("2", 1, 2),      # the "!" misread as a digit, or dropped
     ("321", None, None), ("49", 40, None), ("?!", 3, None),
+    ("2.", 7, None), ("5!", 6, None), ("7.", None, None),  # the card's exit frames, misreads
 ])  # fmt: skip
 def test_level_readings(raw, before, level):
     assert S.read_level(raw, before) == level

@@ -71,7 +71,7 @@ def classify(lines: list[Line], width: int, height: int) -> Screen:
     return Screen("unknown", lines, width, height)
 
 
-_HP = r"(\d+)\s*/\s*(\d+)\s*$"
+_HP = r"(\d+)\s*/\s*(\d+)\W*$"  # the OCR adds stray dots: "21/92."
 _NAME = r"^[A-Za-z][A-Za-z .'-]{2,}$"
 
 
@@ -154,7 +154,8 @@ def captured_rating(screen: Screen) -> str | None:
 
 def level_up(screen: Screen) -> tuple[str, str] | None:
     """(name, what follows "level") from "Stalkra is now level 5!". The tail is raw: the OCR
-    has read "5!" as "S!", "32!" as "321" and "4!" as "49". read_level() sorts it out."""
+    has read "5!" as "S!", "32!" as "321", "4!" as "49" and "7!" as "7.". read_level() sorts
+    it out."""
     for ln in screen.find_all(r"is now level"):
         m = re.match(r"^(.+?) is now level (\S+)$", ln.text.strip())
         if m:
@@ -166,17 +167,19 @@ _DIGITS = str.maketrans({"S": "5", "s": "5", "O": "0", "o": "0", "l": "1", "I": 
 
 
 def read_level(raw: str, before: int | None) -> int | None:
-    """The new level from a Level Up card's tail, or None when unsure. "5!" is sure. Without
-    the "!", its last digit may be the "!" misread, so the reading must be before + 1."""
-    sure = raw.endswith("!")
-    digits = raw.rstrip("!").translate(_DIGITS)
+    """The new level from a Level Up card's tail, or None when unsure.
+
+    Training adds one level, so with the old level known, only before + 1 is accepted; the
+    last digit may be a misread "!" ("321" for "32!"). With it unknown, only a clean "N!" is.
+    The card's exit frames read wrong too ("7." became "2."), and this rejects them.
+    """
+    mark = raw[-1] if raw and raw[-1] in "!.|," else ""
+    digits = raw.rstrip("!.|,").translate(_DIGITS)
     if not digits.isdigit():
         return None
-    if sure:
-        return int(digits)
     if before is None:
-        return None
-    candidates = [int(digits)] + ([int(digits[:-1])] if len(digits) > 1 else [])
+        return int(digits) if mark == "!" else None
+    candidates = [int(digits)] + ([int(digits[:-1])] if len(digits) > 1 and not mark else [])
     return before + 1 if before + 1 in candidates else None
 
 
