@@ -52,3 +52,12 @@ def test_gives_up_after_the_deadline(fake_screencapture, tmp_path):
         capture_mod._screencapture(42, tmp_path / "raw.png")
     expected = int(capture_mod.NOT_READY_RETRY_S / capture_mod.NOT_READY_INTERVAL_S) + 1
     assert len(calls) == expected
+
+
+def test_a_hung_screencapture_is_a_bridge_error(monkeypatch, tmp_path):
+    def hang(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(capture_mod.subprocess, "run", hang)
+    with pytest.raises(BridgeError, match="did not finish within 15s"):
+        capture_mod._screencapture(42, tmp_path / "raw.png")

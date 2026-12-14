@@ -56,7 +56,12 @@ def _screencapture(window_id: int, out: Path) -> None:
     cmd = ["/usr/sbin/screencapture", "-x", "-o", "-t", "png", "-l", str(window_id), str(out)]
     deadline = time.monotonic() + NOT_READY_RETRY_S
     while True:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+        except subprocess.TimeoutExpired as e:
+            raise BridgeError(
+                f"screencapture did not finish within {e.timeout:g}s for window {window_id}."
+            ) from e
         if proc.returncode == 0 and out.exists():
             return
         detail = (proc.stderr or proc.stdout).strip() or f"exit code {proc.returncode}"
