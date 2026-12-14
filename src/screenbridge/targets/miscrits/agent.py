@@ -577,6 +577,8 @@ class Agent:
                     mem.train_check = False
                 return
             mem.train_check = False
+        if self._budget_spent():  # no rotating or claiming after the last battle
+            return
         if mem.rotate_check:
             self.click(*screen.at(*T.OPEN), "My Miscrits (team rotation)")
             if self.config.dry_run:
@@ -587,14 +589,6 @@ class Agent:
             if self.config.dry_run:
                 mem.quest_check = False
             return
-        if self.config.battles and mem.battles >= self.config.battles:
-            mem.stop = f"done: {mem.battles} battles"
-            self.wait(mem.stop)
-            return
-        if self.config.minutes and self.clock() - mem.started >= self.config.minutes * 60:
-            mem.stop = f"done: {self.config.minutes:g} minutes"
-            self.wait(mem.stop)
-            return
         if mem.search:
             x, y, t = mem.search
             if self.clock() - t < SEARCH_TIMEOUT_S:
@@ -603,6 +597,17 @@ class Agent:
             mem.cold.append((x, y))  # no battle started: that spot is on cooldown
             mem.search = None
         self._search(screen, shot)
+
+    def _budget_spent(self) -> bool:
+        mem, c = self.mem, self.config
+        if c.battles and mem.battles >= c.battles:
+            mem.stop = f"done: {mem.battles} battles"
+        elif c.minutes and self.clock() - mem.started >= c.minutes * 60:
+            mem.stop = f"done: {c.minutes:g} minutes"
+        else:
+            return False
+        self.wait(mem.stop)
+        return True
 
     def on_loading(self, screen: S.Screen, shot: Capture) -> None:
         self.wait("loading")

@@ -58,10 +58,11 @@ def test_the_list_ends_at_its_filler_rows():
 
 
 @pytest.mark.parametrize("raw, before, level", [
-    ("5!", None, 5), ("S!", 4, 5), ("7.", 6, 7),     # read cleanly, or "!" as "."
-    ("321", 31, 32), ("49", 3, 4), ("2", 1, 2),      # the "!" misread as a digit, or dropped
-    ("321", None, None), ("49", 40, None), ("?!", 3, None),
-    ("2.", 7, None), ("5!", 6, None), ("7.", None, None),  # the card's exit frames, misreads
+    ("5!", None, 5), ("S!", 4, 5), ("3!", 6, 3),        # sure, even against another Stalkra's level
+    ("7.", 6, 7), ("2", 1, 2),                         # "!" as "." or dropped: must be old + 1
+    ("21", 6, 2), ("49", None, 4), ("41", None, 4),    # "!" read as "1" or "9"
+    ("321", 31, 32), ("321", None, 32), ("21", 20, 21),
+    ("2.", 7, None), ("2", 6, None), ("7.", None, None), ("?!", 3, None),
 ])  # fmt: skip
 def test_level_readings(raw, before, level):
     assert S.read_level(raw, before) == level

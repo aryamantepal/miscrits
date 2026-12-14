@@ -188,18 +188,26 @@ _DIGITS = str.maketrans({"S": "5", "s": "5", "O": "0", "o": "0", "l": "1", "I": 
 def read_level(raw: str, before: int | None) -> int | None:
     """The new level from a Level Up card's tail, or None when unsure.
 
-    Training adds one level, so with the old level known, only before + 1 is accepted; the
-    last digit may be a misread "!" ("321" for "32!"). With it unknown, only a clean "N!" is.
-    The card's exit frames read wrong too ("7." became "2."), and this rejects them.
+    - "N!" is sure.
+    - The OCR reads the "!" as "1" or "9" ("2!" as "21", "4!" as "49", "32!" as "321"), so
+      two or more digits ending in one of those lose it, unless the whole number is the old
+      level + 1.
+    - Anything else ("7.", a bare "2") must be the old level + 1. That also rejects the card's
+      exit frames, which misread ("7." became "2.").
+
+    before is a hint, not proof: duplicates share a name (a level 1 and a level 7 Stalkra).
     """
     mark = raw[-1] if raw and raw[-1] in "!.|," else ""
     digits = raw.rstrip("!.|,").translate(_DIGITS)
     if not digits.isdigit():
         return None
-    if before is None:
-        return int(digits) if mark == "!" else None
-    candidates = [int(digits)] + ([int(digits[:-1])] if len(digits) > 1 and not mark else [])
-    return before + 1 if before + 1 in candidates else None
+    if mark == "!":
+        return int(digits)
+    if before is not None and int(digits) == before + 1:
+        return before + 1
+    if not mark and len(digits) >= 2 and digits[-1] in "19":
+        return int(digits[:-1])
+    return None
 
 
 def quest_text(screen: Screen) -> str | None:

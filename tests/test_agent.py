@@ -373,3 +373,10 @@ def test_a_finished_chapter_is_claimed_and_an_open_one_closed():
     assert bridge.clicks == [point(S.QUESTBOARD), center("questboard_claim", "Claim"), point(S.QUESTBOARD_CLOSE)]
     assert agent.mem.claimed == ["A New Beginning"] and not agent.mem.quest_check
     assert ("Story chapter reward claimed", "A New Beginning") in sent
+
+
+def test_no_rotation_or_questboard_after_the_last_battle():
+    agent, bridge = make_agent(["overworld"], model="none", rotate=True, claim=True, battles=3)
+    agent.mem.battles = 3
+    result = agent.run()
+    assert result["stopped"] == "done: 3 battles" and bridge.clicks == []
