@@ -37,3 +37,4 @@ def test_sequence_limits():
     with pytest.raises(BridgeError):
         parse_sequence(["a"] * (MAX_SEQUENCE + 1))
     assert [c.keycode for c in parse_sequence(["down", "return"])] == [0x7D, 0x24]
+

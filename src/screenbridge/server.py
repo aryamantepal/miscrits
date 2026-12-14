@@ -12,6 +12,7 @@ from mcp_types import TextContent, ToolAnnotations
 from . import permissions
 from .bridge import Bridge
 from .errors import BridgeError
+from .window import MatchBy
 
 Button = Literal["left", "right"]
 
@@ -79,7 +80,7 @@ def build_server(bridge: Bridge) -> MCPServer:
     return server
 
 
-def serve(window_name: str) -> None:
+def serve(window_name: str, by: MatchBy = "app") -> None:
     status = permissions.status()
-    print(f"screenbridge: window={window_name!r} permissions={status}", file=sys.stderr)
-    build_server(Bridge(window_name)).run("stdio")
+    print(f"screenbridge: {by}={window_name!r} permissions={status}", file=sys.stderr)
+    build_server(Bridge(window_name, by)).run("stdio")

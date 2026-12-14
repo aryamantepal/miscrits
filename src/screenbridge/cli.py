@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
             case "serve":
                 from .server import serve
 
-                serve(args.window)
+                serve(args.window, "title" if args.title else "app")
             case "screenshot":
                 shot = bridge.screenshot()
                 args.out.parent.mkdir(parents=True, exist_ok=True)

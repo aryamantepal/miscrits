@@ -12,6 +12,14 @@ from .keys import parse_sequence
 from .window import MatchBy, Window, bring_to_front, find_window, require_on_top
 
 
+MAX_WAIT_MS = 10_000
+
+
+def _check_ms(name: str, value: int) -> None:
+    if not 0 <= value <= MAX_WAIT_MS:
+        raise BridgeError(f"{name} must be between 0 and {MAX_WAIT_MS}, got {value}")
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
 
@@ -64,6 +72,7 @@ class Bridge:
     def drag(
         self, x1: float, y1: float, x2: float, y2: float, button: str = "left", duration_ms: int = 300
     ) -> dict[str, Any]:
+        _check_ms("duration_ms", duration_ms)
         window = self._prepare()
         start = to_screen(x1, y1, window.bounds)
         end = to_screen(x2, y2, window.bounds)
@@ -78,6 +87,7 @@ class Bridge:
 
     def key(self, keys: list[str], interval_ms: int = 80) -> dict[str, Any]:
         combos = parse_sequence(keys)
+        _check_ms("interval_ms", interval_ms)
         window = self._prepare()
         bring_to_front(window)
         for i, combo in enumerate(combos):
