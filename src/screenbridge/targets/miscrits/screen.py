@@ -24,6 +24,7 @@ _STATES = [
     ("win", [r"^you win!?$"]),
     ("lose", [r"you lose|you lost|defeat"]),
     ("new_ability", [r"new abilit|has learned \d+ new"]),
+    ("team_panel", [r"change the order of your party"]),
     ("train_panel", [r"choose a miscrit to train"]),
     ("battle_turn", [r"it'?s your turn", r"^abilities$"]),
     ("battle", [r"^abilities$", r"^[il]tems$"]),

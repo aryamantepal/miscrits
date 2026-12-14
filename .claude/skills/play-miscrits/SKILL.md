@@ -33,4 +33,10 @@ To grind for a long time without spending Claude turns on every step, suggest th
 
    A row that isn't ready shows **TRAIN for N** in the same spot, and that one costs currency.
 
+6. **Team rotation:** every team member gets the same XP, but only slot 1 fights, so keep your strongest miscrit in slot 1 and your lowest-level ones in slots 2-4.
+   - Open **My Miscrits** (top bar) and wait about a second for it to stop sliding.
+   - **Drag** a bench card onto a team portrait with `duration_ms=1500`. Shorter drags do nothing.
+   - Click **Save**.
+   - Low-level team members become READY TO TRAIN almost every battle.
+
 The full controls reference, with evidence, is in `docs/controls.md`.

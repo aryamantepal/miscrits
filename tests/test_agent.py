@@ -16,6 +16,7 @@ class FakeBridge:
     def __init__(self, refuse: bool = False):
         self.clicks: list[tuple[float, float]] = []
         self.scrolls: list[int] = []
+        self.drags: list = []
         self.refuse = refuse
 
     def screenshot(self):
@@ -34,6 +35,9 @@ class FakeBridge:
 
     def scroll(self, x, y, notches):
         self.scrolls.append(notches)
+
+    def drag(self, x1, y1, x2, y2, button="left", duration_ms=300):
+        self.drags.append(((round(x1), round(y1)), (round(x2), round(y2)), duration_ms))
 
 
 def make_agent(screens, ask=None, refuse=False, state=None, clock=None, notify=None, **config):
@@ -331,3 +335,29 @@ def test_hp_with_a_stray_dot_still_records_damage():
     agent.mem.last_move = {"enemy": "Mech", "ability": "MGHTY BASH", "hp_before": (92, 92)}
     agent.run()
     assert agent.mem.damage[0] == {"enemy": "Mech", "ability": "MGHTY BASH", "damage": 71}
+
+
+def team_screen():
+    """The last bench page, with page 1's team strip, whose levels all read."""
+    first, last = load_screen("team_p1")[0], load_screen("team_last")[0]
+    return [ln for ln in first if ln.y < 420] + [ln for ln in last if ln.y >= 420]
+
+
+def test_rotation_pages_to_the_lowest_and_swaps_one_then_saves():
+    from screenbridge.targets.miscrits import team as T
+    agent, bridge = make_agent(["overworld", "team_sliding", "team_p1", team_screen(), "team_drop", "team_p1"],
+                               model="none", rotate=True)  # fmt: skip
+    agent.run()
+    point = lambda f: (round(f[0] * 1354), round(f[1] * 850))  # noqa: E731
+    save = center("team_p1", "Save")
+    assert bridge.clicks == [point(T.OPEN), point(T.BENCH_NEXT), save]
+    assert bridge.drags == [((428, 623), point(T.TEAM_DROP[1]), 1500)]
+    assert agent.mem.swaps == ["Stalkra (level 1) in for Prawnja (level 6)"]
+    assert not agent.mem.rotate_check
+
+
+def test_rotation_closes_the_panel_when_no_swap_helps():
+    from screenbridge.targets.miscrits import team as T
+    agent, bridge = make_agent(["team_last"], model="none", rotate=True)
+    agent.run()
+    assert bridge.clicks == [(round(T.CLOSE[0] * 1354), round(T.CLOSE[1] * 850))] and bridge.drags == []

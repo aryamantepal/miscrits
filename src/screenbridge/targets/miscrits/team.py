@@ -1,0 +1,124 @@
+"""GAME-SPECIFIC: team rotation, so the whole collection levels up, not just four miscrits.
+
+Every team member gets the same XP from a battle, fought or not, and only slot 1 fights.
+So slot 1 keeps the strongest miscrit, and slots 2-4 go to the lowest levels. When one of
+them trains up past the bench, the lowest bench miscrit takes its place.
+
+The swap itself, as found by the miscrits-player session (2026-12-14 15:55 UTC):
+My Miscrits (top bar) opens "Click and Drag to Change the Order of Your Party". A bench
+card dragged slowly (1.5 s; 300-700 ms does nothing) onto a team portrait replaces that
+slot, and Save (green, bottom right) keeps the change and closes the panel. The bench is
+sorted by level, highest first, 12 cards a page, with ▶/◀ to page it.
+"""
+
+import math
+import re
+from dataclasses import dataclass
+
+from ...ocr import Line
+
+MARGIN = 2  # swap only for a bench miscrit at least this many levels below a team member
+MAX_LEVEL = 60  # a reading above this has a stray digit on its end
+DRAG_MS = 1500
+
+
+# Settled layout of the panel, as fractions of the 1354x850 screen.
+TEAM_DROP = [(0.3131, 0.341), (0.4387, 0.341), (0.5628, 0.341), (0.6869, 0.341)]  # portraits
+BENCH_NEXT = (0.7703, 0.6412)  # ▶; greyed out on the last page
+CLOSE = (0.7541, 0.2024)
+OPEN = (0.4055, 0.0365)  # "My Miscrits" in the overworld's top bar
+_TEAM_NAMES = (0.39, 0.415)  # the band the team's names sit in
+_BENCH_ROWS = (0.522, 0.614, 0.708)  # bench name rows, ±_ROW
+_ROW = 0.012
+_NAME = r"^[A-Za-z][A-Za-z .'-]{2,}$"
+_NOT_NAMES = {"xp", "filters", "manage", "my teams", "save", "my miscrits", "replace", "ace"}
+
+
+@dataclass
+class Card:
+    name: str
+    level: int | None
+    x: float  # where to grab it, or drop onto it, in screenshot pixels
+    y: float
+
+
+def plan_swap(team: list[Card], bench: list[Card], margin: int = MARGIN) -> tuple[Card, int] | None:
+    """One swap toward the lowest levels: (bench card, team slot index), or None.
+
+    The lowest-level bench card replaces the highest-level team member in slots 2-4, if it
+    is at least margin levels lower. Slot 1 is the fighter and never changes.
+    """
+    bench = [c for c in bench if c.level is not None]
+    slots = [(i, c) for i, c in enumerate(team) if i > 0 and c.level is not None]
+    if not bench or not slots:
+        return None
+    low = min(reversed(bench), key=lambda c: c.level)  # ties: the last one, lowest in the sort
+    slot, high = max(slots, key=lambda s: s[1].level)
+    return (low, slot) if low.level <= high.level - margin else None
+
+
+def level_from_xp(xp_max: int | None) -> int | None:
+    """The level, from the XP a miscrit needs for the next one. That depends on the level
+    alone: 10 at level 1, 14 at 2, 157 at 12, 878 at 32. xp ≈ 0.75 L² + 3.5 L + 5 fits all
+    15 levels seen. The level badges are too small for the OCR; the XP numbers aren't."""
+    if not xp_max or xp_max < 5:
+        return None
+    return max(1, round((-3.5 + math.sqrt(12.25 + 3 * (xp_max - 5))) / 1.5))
+
+
+def _xp_max(lines: list[Line], name: Line) -> int | None:
+    """The XP line sits about 42 px under the name: "cur/max", often with a stray mark."""
+    for ln in lines:
+        if 30 <= ln.y - name.y <= 55 and name.x - 15 <= ln.x <= name.x + 140:
+            m = re.match(r"^\d+\s*/\s*(\d+)", ln.text.strip())
+            if m:
+                return int(m.group(1))
+    return None
+
+
+def _level(xp_max: int | None, ceiling: float = MAX_LEVEL) -> int | None:
+    """The OCR tacks a stray digit onto XP numbers ("9791" for 979, "101" for 10). A level
+    above the ceiling means one: try again without the last digit."""
+    for xp in (xp_max, xp_max // 10 if xp_max and xp_max >= 100 else None):
+        level = level_from_xp(xp)
+        if level is not None and level <= ceiling:
+            return level
+    return None
+
+
+def settled(lines: list[Line], width: int) -> bool:
+    """The panel fades and slides in from the left for about 0.5 s, and right after a drop
+    every portrait says "Drag Here to Replace". Read it only when neither is going on."""
+    head = next((ln for ln in lines if "change the order" in ln.text.lower()), None)
+    if head is None or abs(head.center[0] - width / 2) > 20:
+        return False
+    return not any(re.search(r"drag here|replace", ln.text, re.I) for ln in lines)
+
+
+def cards(lines: list[Line], width: int, height: int) -> tuple[list[Card], list[Card]]:
+    """(team, bench on this page), each card with its level and the point to drag it by."""
+    def is_name(ln: Line) -> bool:
+        text = ln.text.strip()
+        return bool(re.match(_NAME, text)) and text.lower() not in _NOT_NAMES and 0.25 * width < ln.x < 0.75 * width
+
+    team, bench = [], []
+    for ln in lines:
+        if not is_name(ln):
+            continue
+        xp = _xp_max(lines, ln)
+        if _TEAM_NAMES[0] * height <= ln.y <= _TEAM_NAMES[1] * height:
+            team.append(Card(ln.text.strip(), _level(xp), ln.x + 27, 0.341 * height))
+        elif any(abs(ln.y - row * height) <= _ROW * height for row in _BENCH_ROWS):
+            bench.append(Card(ln.text.strip(), xp, ln.x + 22, ln.y + 21))
+    team.sort(key=lambda c: c.x)
+    bench.sort(key=lambda c: (round(c.y / 40), c.x))  # reading order: row by row
+    ceiling: float = MAX_LEVEL  # the bench is sorted by level, highest first
+    for card in bench:
+        card.level = _level(card.level, ceiling)  # level held the raw XP until now
+        if card.level is not None:
+            ceiling = card.level
+    return team, bench
+
+
+def last_page(lines: list[Line]) -> bool:
+    return any("capture more" in ln.text.lower() for ln in lines)

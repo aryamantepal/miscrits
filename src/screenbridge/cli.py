@@ -92,7 +92,11 @@ def build_parser() -> argparse.ArgumentParser:
     play.add_argument("--max-steps", type=int, help="hard step limit (default: 60 per battle)")
     play.add_argument("--capture-at", type=int, default=80, help="minimum capture chance, percent")
     play.add_argument("--no-capture", action="store_true", help="never use the free capture")
-    play.add_argument("--no-scan", action="store_true", help="don't scroll through the collection first")
+    play.add_argument("--no-scan", action="store_true", help="don't read the whole collection first")
+    play.add_argument(
+        "--rotate", action="store_true",
+        help="keep team slots 2-4 filled with your lowest-level miscrits, so all of them level up",
+    )  # fmt: skip
     play.add_argument("--dry-run", action="store_true", help="read and decide, but send no input")
     play.add_argument("--run-dir", type=Path, help="log folder (default runs/<UTC time>-agent)")
     play.add_argument(
@@ -160,7 +164,8 @@ def main(argv: list[str] | None = None) -> int:
                 config = Config(
                     model=args.model, vision=args.vision, battles=args.battles, minutes=args.minutes,
                     max_steps=args.max_steps, capture=not args.no_capture, capture_at=args.capture_at,
-                    scan=not args.no_scan, dry_run=args.dry_run, run_dir=args.run_dir or default_run_dir(),
+                    scan=not args.no_scan, rotate=args.rotate, dry_run=args.dry_run,
+                    run_dir=args.run_dir or default_run_dir(),
                     state_path=state, notify=args.notify, notify_every=args.notify_every,
                 )  # fmt: skip
                 _print(play(bridge, config))

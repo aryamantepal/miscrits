@@ -35,6 +35,7 @@ from ...notify import Notifier
 from ...ocr import Line, recognize
 from . import screen as S
 from . import spots
+from . import team as T
 from .state import State
 
 SYSTEM = """You choose the next move in a Miscrits battle (a creature-catching game).
@@ -74,6 +75,7 @@ class Config:
     capture: bool = True
     capture_at: int = 80
     scan: bool = True  # read the whole collection on the first Train panel visit
+    rotate: bool = False  # swap low-level miscrits into team slots 2-4 (see team.py)
     dry_run: bool = False
     run_dir: Path | None = None
     state_path: Path | None = None
@@ -99,6 +101,11 @@ class Memory:
     sweep: bool = False  # page down the Train list, training each READY row on the way
     page: int = 0  # Train list pages below the top
     page_seen: tuple | None = None  # the bench before the last ▼ click
+    rotate_check: bool = False  # open My Miscrits at the next overworld screen
+    team_pages: int = 0  # My Miscrits bench pages paged through this visit
+    team_seen: tuple | None = None
+    team_dropped: bool = False  # a swap is on the panel, waiting for Save
+    swaps: list[str] = field(default_factory=list)
     unknown: int = 0  # unread screens in a row
     in_battle: bool = False
     capture_used: bool = False
@@ -200,6 +207,7 @@ class Agent:
     def _loop(self) -> None:
         self.mem.started = self.clock()
         self.mem.train_check = self.config.scan  # open Train first: read the collection
+        self.mem.rotate_check = self.config.rotate
         self.state.count("runs")
         self.notify("Miscrits bot started", self._plan())
         limit = self.config.step_limit()
@@ -229,7 +237,7 @@ class Agent:
         return {
             "stopped": m.stop, "minutes": self._minutes(), "battles": m.battles, "wins": m.wins,
             "captured": m.captured, "trained": m.trained, "levels": m.levels, "quests": m.quests,
-            "owned": len(self.state.owned), "damage": m.damage,
+            "owned": len(self.state.owned), "swaps": m.swaps, "damage": m.damage,
         }  # fmt: skip
 
     def checkpoint(self) -> None:
@@ -269,6 +277,7 @@ class Agent:
         return (
             f"{m.battles} battles, {m.wins} won, in {self._minutes():g} min. New miscrits: {new}. "
             f"Trainings: {m.trained}. Quests done: {len(m.quests)}."
+            + (f" Team swaps: {len(m.swaps)}." if self.config.rotate else "")
         )
 
     def _check_progress(self, screen: S.Screen) -> None:
@@ -297,6 +306,18 @@ class Agent:
             self.say(f"     refused: {exc}")
             return False
 
+    def drag(self, start: tuple[float, float], end: tuple[float, float], what: str, ms: int) -> bool:
+        self.entry.update(action=f"drag {what}", point=[round(start[0]), round(start[1])], to=[round(end[0]), round(end[1])])
+        if self.config.dry_run:
+            return True
+        try:
+            self.bridge.drag(*start, *end, duration_ms=ms)
+            return True
+        except BridgeError as exc:
+            self.entry["refused"] = str(exc)
+            self.say(f"     refused: {exc}")
+            return False
+
     def click_line(self, line: Line, what: str | None = None) -> bool:
         return self.click(*line.center, what or repr(line.text))
 
@@ -320,6 +341,7 @@ class Agent:
             self.mem.trained += 1
             self.state.count("trained")
             self.mem.train_clicked = False
+            self.mem.rotate_check = self.config.rotate  # it may have outgrown the bench
         up = S.level_up(screen)
         if up:
             name, raw = up
@@ -439,6 +461,44 @@ class Agent:
             self.bridge.click(*screen.at(*arrow))
             self.sleep(PAGE_SETTLE_S)
 
+    def on_team_panel(self, screen: S.Screen, shot: Capture) -> None:
+        """One swap per visit, then Save: after a drop, the bench page doesn't refresh until
+        the panel is saved and reopened, so a second swap would read a stale bench."""
+        mem = self.mem
+        if not T.settled(screen.lines, screen.width):
+            self.wait("My Miscrits is sliding in, or a drop is settling")
+            return
+        if mem.team_dropped:
+            save = screen.find(r"^save$")
+            if save and self.click_line(save, "Save"):
+                self._team_done()
+            elif not save:
+                self.wait("no Save button read yet")
+            return
+        team, bench = T.cards(screen.lines, screen.width, screen.height)
+        shown = tuple(c.name for c in bench)
+        if not T.last_page(screen.lines) and shown != mem.team_seen and mem.team_pages < LIST_MAX_PAGES:
+            mem.team_seen = shown
+            mem.team_pages += 1
+            self.click(*screen.at(*T.BENCH_NEXT), f"next bench page ({mem.team_pages})")
+            return
+        plan = T.plan_swap(team, bench)
+        if plan is None:
+            self.entry["team"] = [(c.name, c.level) for c in team]
+            self.click(*screen.at(*T.CLOSE), "close My Miscrits (no swap needed)")
+            self._team_done()
+            return
+        card, slot = plan
+        out = team[slot]
+        swap = f"{card.name} (level {card.level}) in for {out.name} (level {out.level})"
+        if self.drag((card.x, card.y), screen.at(*T.TEAM_DROP[slot]), swap, T.DRAG_MS):
+            mem.team_dropped = True
+            mem.swaps.append(swap)
+
+    def _team_done(self) -> None:
+        self.mem.rotate_check = self.mem.team_dropped = False
+        self.mem.team_pages, self.mem.team_seen = 0, None
+
     def on_battle(self, screen: S.Screen, shot: Capture) -> None:
         if not self.mem.in_battle:
             self._start_battle(screen)
@@ -494,6 +554,11 @@ class Agent:
                     mem.train_check = False
                 return
             mem.train_check = False
+        if mem.rotate_check:
+            self.click(*screen.at(*T.OPEN), "My Miscrits (team rotation)")
+            if self.config.dry_run:
+                mem.rotate_check = False
+            return
         if self.config.battles and mem.battles >= self.config.battles:
             mem.stop = f"done: {mem.battles} battles"
             self.wait(mem.stop)
