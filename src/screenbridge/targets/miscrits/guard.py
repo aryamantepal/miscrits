@@ -1,0 +1,91 @@
+"""GAME-SPECIFIC: refuse any click that could spend currency in Miscrits.
+
+Every click on the game window (MCP tool, CLI, agent) passes through PaidButtonGuard. It
+reads the screen right before the click and refuses when the point is on a button that
+shows a price ("TRAIN for 5", "EVOLVE NOW for 18", "Attempt for 10") or in a zone of
+currency and shop buttons. It reads twice, a moment apart, and also refuses while the
+text near the point is moving, so a sliding panel can't carry a paid button under the
+cursor between the check and the click.
+"""
+
+import re
+import time
+from collections.abc import Callable
+
+from ...capture import Capture
+from ...errors import BridgeError
+from ...ocr import Line, blocks, recognize
+
+# "for 5", "for 18 ©", "Attempt for 10", and words that only appear on paid actions.
+PRICE = re.compile(r"\bfor\s*\d|\bbuy\b|purchase|\bunlock\b|\$\s*\d", re.IGNORECASE)
+
+# Zones as fractions of the window image (x0, y0, x1, y1), measured on the fullscreen
+# 1354x850 screenshot: the currency counters with their + (buy) buttons, the energy +
+# button, and the shop button.
+NO_CLICK_ZONES = {
+    "currency and shop buttons (top right)": (0.53, 0.0, 0.79, 0.12),
+    "Get Miscrits (shop)": (0.67, 0.89, 0.76, 0.95),
+}
+
+BUTTON_MARGIN = (30, 12)  # how far a button reaches past its text, in screenshot px
+NEAR_PX = 90  # text this close to the point must hold still between the two reads
+MOVE_TOLERANCE_PX = 4
+SETTLE_S = 0.15
+
+
+def check(lines: list[Line], x: float, y: float, width: int, height: int) -> None:
+    for name, (x0, y0, x1, y1) in NO_CLICK_ZONES.items():
+        if x0 * width <= x <= x1 * width and y0 * height <= y <= y1 * height:
+            raise BridgeError(
+                f"Refused: ({x:.0f}, {y:.0f}) is in the no-click zone for {name}, "
+                "which can spend currency."
+            )
+    for block in blocks(lines):
+        if PRICE.search(block.text) and block.contains(x, y, *BUTTON_MARGIN):
+            raise BridgeError(
+                f"Refused: ({x:.0f}, {y:.0f}) is on {block.text!r}, which costs currency."
+            )
+
+
+def _near(lines: list[Line], x: float, y: float) -> list[Line]:
+    return [ln for ln in lines if abs(ln.center[0] - x) <= NEAR_PX and abs(ln.center[1] - y) <= NEAR_PX]
+
+
+def _same(a: list[Line], b: list[Line]) -> bool:
+    if len(a) != len(b):
+        return False
+    left = list(b)
+    for line in a:
+        match = next(
+            (o for o in left if o.text == line.text
+             and abs(o.x - line.x) <= MOVE_TOLERANCE_PX and abs(o.y - line.y) <= MOVE_TOLERANCE_PX),
+            None,
+        )  # fmt: skip
+        if match is None:
+            return False
+        left.remove(match)
+    return True
+
+
+class PaidButtonGuard:
+    def __init__(
+        self,
+        read: Callable[[bytes], list[Line]] = recognize,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        self.read = read
+        self.sleep = sleep
+
+    def __call__(self, shoot: Callable[[], Capture], x: float, y: float) -> None:
+        first = shoot()
+        lines = self.read(first.png)
+        check(lines, x, y, first.width, first.height)
+        self.sleep(SETTLE_S)
+        second = shoot()
+        again = self.read(second.png)
+        check(again, x, y, second.width, second.height)
+        if not _same(_near(lines, x, y), _near(again, x, y)):
+            raise BridgeError(
+                f"Refused: the screen around ({x:.0f}, {y:.0f}) is still moving. "
+                "Take a new screenshot once it settles and try again."
+            )

@@ -5,6 +5,7 @@
     screenbridge click 320 240
     screenbridge key escape
     screenbridge serve            # run the MCP server on stdio
+    screenbridge play --battles 3 # let the local agent play (Miscrits, Ollama)
 """
 
 import argparse
@@ -18,7 +19,7 @@ import AppKit
 from . import permissions
 from .bridge import Bridge
 from .errors import BridgeError
-from .targets import default_window_name, miscrits
+from .targets import default_window_name, guard_for, miscrits
 
 
 def _print(data: Any) -> None:
@@ -75,6 +76,16 @@ def build_parser() -> argparse.ArgumentParser:
     drag.add_argument("--button", choices=["left", "right"], default="left")
     drag.add_argument("--duration-ms", type=int, default=300)
 
+    play = sub.add_parser("play", help="let the local agent play Miscrits (Ollama)")
+    play.add_argument("--model", default="qwen3:8b", help="Ollama model, or 'none' for rules only")
+    play.add_argument("--vision", action="store_true", help="also send the screenshot to the model")
+    play.add_argument("--battles", type=int, default=3, help="stop after this many battles")
+    play.add_argument("--max-steps", type=int, default=400)
+    play.add_argument("--capture-at", type=int, default=80, help="minimum capture chance, percent")
+    play.add_argument("--no-capture", action="store_true", help="never use the free capture")
+    play.add_argument("--dry-run", action="store_true", help="read and decide, but send no input")
+    play.add_argument("--run-dir", type=Path, help="log folder (default runs/<UTC time>-agent)")
+
     key = sub.add_parser("key", help="press keys in order, e.g. escape or shift+tab")
     key.add_argument("keys", nargs="+")
     key.add_argument("--interval-ms", type=int, default=80)
@@ -83,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    bridge = Bridge(args.window, "title" if args.title else "app")
+    bridge = Bridge(args.window, "title" if args.title else "app", guard_for(args.window))
     try:
         match args.command:
             case "doctor":
@@ -107,6 +118,19 @@ def main(argv: list[str] | None = None) -> int:
                 )
             case "key":
                 _print(bridge.key(args.keys, args.interval_ms))
+            case "play":
+                from .targets.miscrits import WINDOW_NAME
+                from .targets.miscrits.agent import Config, default_run_dir, play
+
+                if args.window.lower() != WINDOW_NAME.lower():
+                    raise BridgeError(f"play only knows {WINDOW_NAME}, not {args.window!r}")
+                config = Config(
+                    model=args.model, vision=args.vision, battles=args.battles,
+                    max_steps=args.max_steps, capture=not args.no_capture,
+                    capture_at=args.capture_at, dry_run=args.dry_run,
+                    run_dir=args.run_dir or default_run_dir(),
+                )  # fmt: skip
+                _print(play(bridge, config))
     except BridgeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

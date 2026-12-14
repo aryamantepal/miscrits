@@ -2,7 +2,7 @@
 
 `screenbridge` is a small MCP server that lets an agent see and control Miscrits: World of Creatures (Steam, Godot, native macOS). It takes screenshots of the game window and sends it mouse and keyboard input. Nothing in it reads game memory, edits saves or changes game files.
 
-The bridge itself works on any window. The only game-specific code is [`src/screenbridge/targets/miscrits.py`](src/screenbridge/targets/miscrits.py), which holds the window name and bundle id.
+The bridge itself works on any window. The game-specific code lives in [`src/screenbridge/targets/miscrits/`](src/screenbridge/targets/miscrits/): the window name, the paid-button guard, the screen reader and the local agent.
 
 ## Tools
 
@@ -76,3 +76,45 @@ uv run python scripts/mcp_call.py list # starts the server over stdio and lists 
 ## Playing
 
 [`docs/controls.md`](docs/controls.md) lists the game controls found through the bridge (walking, searching, battles, capture), each with the screenshots that show it.
+
+### The paid-button guard
+
+Every click and drag on the Miscrits window first goes through [`guard.py`](src/screenbridge/targets/miscrits/guard.py). That covers the MCP tools, the CLI and the agent. The guard reads the screen with Apple's on-device text recognition (Vision), and it refuses the click when:
+
+- the point is on a button that shows a price ("TRAIN for 5", "EVOLVE NOW for 18", "Attempt for 10", anything with "for <number>", "buy" or "purchase");
+- the point is on the currency **+** buttons or the shop (**Get Miscrits**);
+- the text near the point moved between two reads 0.15 s apart, as happens while a panel slides in.
+
+A refused click returns an error that starts with `Refused:`. The guard has no off switch. It doesn't cover keys, so an agent shouldn't press Return on a purchase dialog.
+
+### Claude Code skill
+
+[`.claude/skills/play-miscrits`](.claude/skills/play-miscrits/SKILL.md) teaches Claude Code the play loop: search, battle, capture, the free training flow, and the rules. It loads automatically when Claude Code runs in this repo with the MCP server registered. Ask it to "play a few battles of Miscrits".
+
+### Local agent (Ollama)
+
+`screenbridge play` runs the game in a loop without Claude.
+
+- **Each step:** take a screenshot, read the text on it, name the screen (overworld, battle, capture card, win summary, train panel, ...), then act.
+- **Fixed rules handle the routine:** dialogs, the free **TRAIN NOW** flow, and finding search spots. For search spots, stump-coloured blobs are hovered until the tooltip reads "Search for Miscrit".
+- **The model picks battle moves:** a local [Ollama](https://ollama.com) model chooses the next move from a menu of the buttons on screen, using the damage each ability did earlier in the run. It never makes up coordinates.
+- **Capture rules are in code:** "capture" is on the menu only when the chance is at least `--capture-at` (default 80%) and the species is new this run.
+
+```sh
+ollama pull qwen3:8b                     # text-only is enough: the agent sends the screen as text
+uv run screenbridge play --battles 3     # logs to runs/<UTC time>-agent/
+uv run screenbridge play --model qwen3.8:27b-mlx --vision   # also send the screenshot
+uv run screenbridge play --model none    # rules only
+uv run screenbridge play --dry-run --max-steps 5            # read and decide, no input
+```
+
+The agent stops when any of these happens:
+
+- it has finished `--battles` battles or `--max-steps` steps;
+- it loses a battle;
+- the paid capture-retry dialog opens;
+- it can't read about 25 screens in a row.
+
+Each step goes to `steps.jsonl`, with a half-size JPEG of the screen. The player name on battle summaries is blacked out and left out of the text.
+
+The game has to be in front when the agent starts. macOS can refuse to switch Spaces for a background process while you're using another app.
