@@ -19,6 +19,12 @@ def center(lines, text):
     ("inventory_potions", (583, 185)),  # the Inventory's gold +
     ("inventory_potions", (728, 185)),  # grey +
     ("inventory_others", (874, 185)),   # green +
+    ("train_confirm", (629, 476)),      # Yes, under "... for 1 Platinum?"
+    ("train_confirm", (660, 500)),      # anywhere else under that question
+    ("train_confirm", (957, 264)),      # the up arrow that opened it
+    ("train_free", (957, 264)),         # the up arrow, with no dialog
+    ("train_free", (957, 226)),         # the star
+    ("train_free", (957, 190)),         # the gear
 ])  # fmt: skip
 def test_paid_buttons_and_shop_are_refused(name, point):
     lines, w, h = load_screen(name)
@@ -34,6 +40,11 @@ def test_free_buttons_are_allowed():
     check(battle, *center(battle, "Capture!"), w, h)
     world, w, h = load_screen("overworld")
     check(world, 570, 470, w, h)  # a stump
+    confirm, w, h = load_screen("train_confirm")
+    check(confirm, *center(confirm, "No"), w, h)  # the way out of a paid dialog
+    check(confirm, 829, 375, w, h)  # its X
+    free, w, h = load_screen("train_free")
+    check(free, 957, 305, w, h)  # the XP hexagon: owned XP Tokens
     bag, w, h = load_screen("inventory_potions")
     check(bag, *center(bag, "Others"), w, h)  # a tab, just under the currency row
 
@@ -75,3 +86,10 @@ def test_a_button_arriving_under_the_point_is_refused():
     with pytest.raises(BridgeError, match="still moving"):
         run_guard([Line("Level Up!", 600, 400, 90, 18)],
                   [Line("Level Up!", 600, 400, 90, 18), Line("Continue", 640, 684, 76, 18)], 678, 693)  # fmt: skip
+
+
+def test_agreeing_is_refused_anywhere_while_a_price_shows():
+    lines = [Line("Spend 50 for 2 gems?", 500, 300, 200, 16), Line("OK", 1100, 700, 20, 16)]
+    with pytest.raises(BridgeError, match="agrees"):
+        check(lines, 1110, 708, 1354, 850)
+    check(lines[1:], 1110, 708, 1354, 850)  # no price on screen: OK is fine
