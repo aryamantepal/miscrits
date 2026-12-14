@@ -59,6 +59,7 @@ TURN_TIMEOUT_S = 8.0  # wait this long for a clicked move to play out
 MAX_IDLE = 25  # consecutive unknown or loading screens before giving up
 MAX_REPEAT = 6  # the same action on the same screen this many times in a row: stuck
 MAX_REFUSED = 12  # this many refused clicks in a row: the guard won't let play go on
+LEVEL_WAITS = 2  # reads to wait for a Level Up card's text to stop zooming in
 OPEN_WAIT_S = 3.0  # after opening a panel from the overworld, wait this long before trying again
 SPOT_TRIES = 6  # candidates hovered per search attempt
 STEPS_PER_BATTLE = 60  # the default step limit; a battle took about 20 steps in the logs
@@ -112,6 +113,7 @@ class Memory:
     team_dropped: bool = False  # a swap is on the panel, waiting for Save
     team_reads: dict = field(default_factory=dict)  # (slot, name) -> level options per read
     leveled_for: int = -1  # the training whose level-up has been logged
+    level_waits: int = 0  # reads waited on this Level Up card
     opened_at: float | None = None  # when the agent last opened a panel from the overworld
     swaps: list[str] = field(default_factory=list)
     quest_check: bool = False  # open the Questboard at the next overworld screen
@@ -357,6 +359,13 @@ class Agent:
                 if self.mem.leveled_for != self.mem.trained:
                     self.mem.leveled_for = self.mem.trained
                     self.mem.levels.append(f"{name} {level}")
+        # The card zooms in: its first frames read as one garbled line ("Wardantswow/lovele"),
+        # and the guard refuses Continue while the text moves. Give it a moment.
+        if self.mem.leveled_for != self.mem.trained and self.mem.level_waits < LEVEL_WAITS:
+            self.mem.level_waits += 1
+            self.wait("the Level Up card is still zooming in")
+            return
+        self.mem.level_waits = 0
         self._dismiss(screen, r"^continue$", "Continue")
 
     def on_new_ability(self, screen: S.Screen, shot: Capture) -> None:
