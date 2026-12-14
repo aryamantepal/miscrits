@@ -6,6 +6,7 @@ CGWindowListCreateImage obsolete.
 
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import BytesIO
@@ -42,18 +43,44 @@ class Capture:
         }
 
 
+# Right after a switch to a fullscreen Space the window is already listed as on screen,
+# but screencapture cannot read it until the switch finishes. That failure is retried
+# for this long; any other failure is reported at once.
+NOT_READY_RETRY_S = 2.0
+NOT_READY_INTERVAL_S = 0.25
+_NOT_READY = "could not create image from window"
+
+
+def _screencapture(window_id: int, out: Path) -> None:
+    # -x: no sound, -o: no window shadow (keeps the image aligned with the bounds)
+    cmd = ["/usr/sbin/screencapture", "-x", "-o", "-t", "png", "-l", str(window_id), str(out)]
+    deadline = time.monotonic() + NOT_READY_RETRY_S
+    while True:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+        except subprocess.TimeoutExpired as e:
+            raise BridgeError(
+                f"screencapture did not finish within {e.timeout:g}s for window {window_id}."
+            ) from e
+        if proc.returncode == 0 and out.exists():
+            return
+        detail = (proc.stderr or proc.stdout).strip() or f"exit code {proc.returncode}"
+        if _NOT_READY not in detail:
+            raise BridgeError(f"screencapture failed for window {window_id}: {detail}")
+        if time.monotonic() >= deadline:
+            raise BridgeError(
+                f"screencapture failed for window {window_id}: {detail} (retried for "
+                f"{NOT_READY_RETRY_S:g}s). The window is probably in a Space that is not "
+                "showing; bring the game to the front and try again."
+            )
+        time.sleep(NOT_READY_INTERVAL_S)
+
+
 def capture(window: Window) -> Capture:
     timestamp = datetime.now(UTC).isoformat(timespec="milliseconds")
     with tempfile.TemporaryDirectory(prefix="screenbridge-") as tmp:
         raw_path = Path(tmp) / "raw.png"
-        # -x: no sound, -o: no window shadow (keeps the image aligned with the bounds)
-        cmd = ["/usr/sbin/screencapture", "-x", "-o", "-t", "png", "-l", str(window.window_id)]
-        proc = subprocess.run(
-            [*cmd, str(raw_path)], capture_output=True, text=True, timeout=15, check=False
-        )
-        if proc.returncode != 0 or not raw_path.exists():
-            detail = (proc.stderr or proc.stdout).strip() or f"exit code {proc.returncode}"
-            raise BridgeError(f"screencapture failed for window {window.window_id}: {detail}")
+        _screencapture(window.window_id, raw_path)
         with Image.open(raw_path) as raw:
             raw.load()
             image = raw.convert("RGB")
