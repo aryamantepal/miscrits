@@ -52,3 +52,4 @@ Every row comes from the logged run [`runs/2026-12-14T0640Z-controls`](../runs/2
 - Wait about 10 s after clicking a search spot (walk, splash, battle intro), about 6 s after an ability, and about 2.5 s after Capture.
 - Lower HP before capturing, because there is only one free attempt per battle.
 - Never press any button with a price: **TRAIN for N**, **Attempt for N**, or a **+** next to a currency.
+- Virtue is the yellow bar at the top (100/100). It refills with time, and the user approved spending it on healing. The guard lets the moon icon at its left end (737, 52) be clicked, but not the **+** at its right end (885, 52), which buys Virtue. Not tried yet: the user says the icon heals, and fan guides say healing away from the village temple needs a player trait.

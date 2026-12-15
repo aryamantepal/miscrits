@@ -32,12 +32,16 @@ WAY_OUT = re.compile(r"^(no|cancel|close|x|back)$", re.IGNORECASE)
 DIALOG_PX = (120, 100)  # how far a dialog reaches beside and below its question
 
 # Zones as fractions of the window image (x0, y0, x1, y1), measured on the fullscreen
-# 1354x850 screenshot: the currency counters with their + (buy) buttons, the energy +
-# button, and the shop button.
+# 1354x850 screenshot: the currency counters with their + (buy) buttons, the Virtue bar's
+# + button, and the shop button.
 NO_CLICK_ZONES = {
     "currency and shop buttons (top right)": (0.53, 0.0, 0.79, 0.12),
     "Get Miscrits (shop)": (0.67, 0.89, 0.76, 0.95),
 }
+# The moon icon at the left end of the Virtue bar, x 725-750 and y 41-65. The user approved
+# spending Virtue on healing (2026-12-14); it refills with time. The + that buys Virtue is
+# 135 px to the right, at (885, 52), and stays refused.
+VIRTUE_ICON = (0.5355, 0.0483, 0.5539, 0.0764)
 
 # Zones that apply only while a panel is up, because elsewhere free buttons sit there
 # (TRAIN NOW is at about 694, 180). A panel is up when any of its patterns matches a line.
@@ -90,6 +94,11 @@ VIEW = (1354, 850)  # the fullscreen view every zone was measured on
 VIEW_SLACK = 0.02  # MacBook screens differ by under 1%; a title bar or a resized window by more
 
 
+def _inside(zone: tuple[float, float, float, float], x: float, y: float, width: int, height: int) -> bool:
+    x0, y0, x1, y1 = zone
+    return x0 * width <= x <= x1 * width and y0 * height <= y <= y1 * height
+
+
 def check(lines: list[Line], x: float, y: float, width: int, height: int, png: bytes | None = None) -> None:
     """Refuses (x, y) if it could spend currency. png, the screenshot the lines came from,
     lets a zone allow a free icon it recognizes; without it, every zone refuses."""
@@ -99,8 +108,8 @@ def check(lines: list[Line], x: float, y: float, width: int, height: int, png: b
             "fullscreen view the no-click zones were measured on, so a paid button could be "
             "anywhere. Put the game in fullscreen."
         )
-    for name, (x0, y0, x1, y1) in _zones(lines).items():
-        if x0 * width <= x <= x1 * width and y0 * height <= y <= y1 * height:
+    for name, zone in _zones(lines).items():
+        if _inside(zone, x, y, width, height) and not _inside(VIRTUE_ICON, x, y, width, height):
             if png is not None and name in FREE_ICON and FREE_ICON[name](png):
                 continue
             raise BridgeError(
