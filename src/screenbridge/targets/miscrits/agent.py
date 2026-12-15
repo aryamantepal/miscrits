@@ -36,7 +36,7 @@ from ...ocr import Line, recognize
 from . import screen as S
 from . import spots
 from . import team as T
-from .guard import BUTTON_MARGIN
+from .guard import BUTTON_MARGIN, in_no_click_zone
 from .runlog import RunLog
 from .state import State
 
@@ -356,7 +356,7 @@ class Agent:
             self.mem.trained += 1
             self.state.count("trained")
             self.mem.train_clicked = False
-            self.mem.rotate_check = self.config.rotate  # it may have outgrown the bench
+            self.mem.rotate_check = self.config.rotate or bool(self.config.keep)  # it may have outgrown the bench
         up = S.level_up(screen)
         if up:
             name, raw = up
@@ -391,6 +391,10 @@ class Agent:
             self.notify("Daily quest done" if daily else "Story quest step done", text)
             self.mem.quest_check = self.config.claim  # it may have finished a chapter
         self._dismiss(screen, r"^okay$|^ok$", "Okay")
+
+    def on_rank_up(self, screen: S.Screen, shot: Capture) -> None:
+        self.mem.opened_at = None  # it covers the panel that was opening
+        self._dismiss(screen, r"^okay$", "Okay (rank up)")
 
     def on_questboard(self, screen: S.Screen, shot: Capture) -> None:
         self.mem.opened_at = None
@@ -482,7 +486,7 @@ class Agent:
         if self.config.scan and not self.mem.scanned:
             self._scan(screen)
             return
-        free = screen.find(r"^train now$")
+        free = screen.find(r"^train\s*now$")  # the OCR can drop the space
         if free:
             if self.click_line(free, "TRAIN NOW (free)"):
                 self.mem.train_clicked = True
@@ -520,6 +524,10 @@ class Agent:
         the panel is saved and reopened, so a second swap would read a stale bench."""
         mem = self.mem
         mem.opened_at = None
+        filters = screen.find(r"close filters$")
+        if filters and not mem.team_dropped:  # the open sidebar shifts the panel off centre
+            self.click_line(filters, "Close Filters (it shifts the team panel)")
+            return
         if not T.settled(screen.lines, screen.width):
             self.wait("My Miscrits is sliding in, or a drop is settling")
             return
@@ -608,7 +616,12 @@ class Agent:
             return
         b = S.battle(screen)
         self._record_damage(b)
-        abilities = {self._ability(ln.text): ln for ln in b["abilities"]}
+        # The 4th ability can sit where the overworld has Get Miscrits. The guard refuses it
+        # there, so leave it off the menu instead of asking again and again.
+        abilities = {
+            self._ability(ln.text): ln for ln in b["abilities"]
+            if not in_no_click_zone(*ln.center, screen.width, screen.height)
+        }  # fmt: skip
         menu = [{"id": f"ability:{name}", "does": f"use {name}"} for name in abilities]
         if self._may_capture(b):
             menu.append({"id": "capture", "does": f"free capture attempt, {b['capture_chance']}% chance"})

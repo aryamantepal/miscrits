@@ -24,6 +24,8 @@ _STATES = [
     ("captured", [r"^captured!?$", r"^keep$"]),
     ("capture_used", [r"already used|attempt for"]),
     ("quest", [r"quest completed"]),
+    # The player's own rank, over the overworld after a training or a win.
+    ("rank_up", [r"^rank up!?$", r"^okay$"]),
     ("win", [r"^you win!?$"]),
     # Whole lines only: quest text like "Defeat the Magicite Novice" isn't a lost battle.
     ("lose", [r"^(you lose|you lost|defeat|defeated)!?$"]),
