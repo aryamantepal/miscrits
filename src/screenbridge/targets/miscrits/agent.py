@@ -59,6 +59,7 @@ TURN_TIMEOUT_S = 8.0  # wait this long for a clicked move to play out
 MAX_IDLE = 25  # consecutive unknown or loading screens before giving up
 MAX_REPEAT = 6  # the same action on the same screen this many times in a row: stuck
 MAX_REFUSED = 12  # this many refused clicks in a row: the guard won't let play go on
+KEEP_SWAPS = 6  # most swaps per run that put kept miscrits back, in case a drop doesn't take
 LEVEL_WAITS = 2  # reads to wait for a Level Up card's text to stop zooming in
 OPEN_WAIT_S = 3.0  # after opening a panel from the overworld, wait this long before trying again
 SPOT_TRIES = 6  # candidates hovered per search attempt
@@ -81,6 +82,8 @@ class Config:
     capture_at: int = 80
     scan: bool = True  # read the whole collection on the first Train panel visit
     rotate: bool = False  # swap low-level miscrits into team slots 2-4 (see team.py)
+    keep: tuple[str, ...] = ()  # put these back on the team, and never swap them out
+    skip: tuple[str, ...] = ()  # never swap these in (lower forms of lines owned evolved)
     claim: bool = True  # claim finished story chapters' rewards on the Questboard (free)
     dry_run: bool = False
     run_dir: Path | None = None
@@ -112,6 +115,9 @@ class Memory:
     team_seen: tuple | None = None
     team_dropped: bool = False  # a swap is on the panel, waiting for Save
     team_reads: dict = field(default_factory=dict)  # (slot, name) -> level options per read
+    team_best: dict = field(default_factory=dict)  # name -> best level read this visit
+    keep_swaps: int = 0  # swaps that put a kept miscrit back, this run
+    keep_more: bool = False  # a kept miscrit just went back: look for the next one
     leveled_for: int = -1  # the training whose level-up has been logged
     level_waits: int = 0  # reads waited on this Level Up card
     opened_at: float | None = None  # when the agent last opened a panel from the overworld
@@ -204,7 +210,7 @@ class Agent:
     def _loop(self) -> None:
         self.mem.started = self.clock()
         self.mem.train_check = self.config.scan  # open Train first: read the collection
-        self.mem.rotate_check = self.config.rotate
+        self.mem.rotate_check = self.config.rotate or bool(self.config.keep)
         self.mem.quest_check = self.config.claim
         self.state.count("runs")
         self.notify("Miscrits bot started", self._plan())
@@ -520,34 +526,55 @@ class Agent:
         reads = [mem.team_reads.setdefault((i, c.name), []) for i, c in enumerate(team)]
         for read, card in zip(reads, team, strict=True):
             read.append(card.options)
+        kept = T.plan_keep(team, bench, self.config.keep) if mem.keep_swaps < KEEP_SWAPS else None
+        if kept:
+            if self._swap(screen, team, *kept):
+                mem.keep_swaps += 1
+                mem.keep_more = True
+            return
+        if not self.config.rotate and all(any(T.named(c.name, (k,)) for c in team) for k in self.config.keep):
+            self.click(*screen.at(*T.CLOSE), "close My Miscrits (the kept miscrits are on the team)")
+            self._team_done()
+            return
+        T.note_best(mem.team_best, bench)
         shown = tuple(c.name for c in bench)
         if not T.last_page(screen.lines) and shown != mem.team_seen and mem.team_pages < LIST_MAX_PAGES:
             mem.team_seen = shown
             mem.team_pages += 1
             self.click(*screen.at(*T.BENCH_NEXT), f"next bench page ({mem.team_pages})")
             return
+        if not self.config.rotate:
+            self.click(*screen.at(*T.CLOSE), "close My Miscrits (no kept miscrit on the bench)")
+            self._team_done()
+            return
         if any(len(read) < 2 for read in reads):  # the team's XP numbers misread now and then
             self.wait("reading the team's levels once more")
             return
         for read, card in zip(reads, team, strict=True):
             card.level = T.agree(read)
-        plan = T.plan_swap(team, bench)
+        plan = T.plan_swap(team, bench, keep=self.config.keep, skip=self.config.skip, best=mem.team_best)
         if plan is None:
             self.entry["team"] = [(c.name, c.level) for c in team]
             self.click(*screen.at(*T.CLOSE), "close My Miscrits (no swap needed)")
             self._team_done()
             return
-        card, slot = plan
+        self._swap(screen, team, *plan)
+
+    def _swap(self, screen: S.Screen, team: list[T.Card], card: T.Card, slot: int) -> bool:
         out = team[slot]
         swap = f"{card.name} (level {card.level}) in for {out.name} (level {out.level})"
-        if self.drag((card.x, card.y), screen.at(*T.TEAM_DROP[slot]), swap, T.DRAG_MS):
-            mem.team_dropped = True
-            mem.swaps.append(swap)
+        if not self.drag((card.x, card.y), screen.at(*T.TEAM_DROP[slot]), swap, T.DRAG_MS):
+            return False
+        self.mem.team_dropped = True
+        self.mem.swaps.append(swap)
+        return True
 
     def _team_done(self) -> None:
-        self.mem.rotate_check = self.mem.team_dropped = False
+        # after a kept miscrit goes back, look again: another may still be on the bench
+        self.mem.rotate_check, self.mem.keep_more = self.mem.keep_more, False
+        self.mem.team_dropped = False
         self.mem.team_pages, self.mem.team_seen = 0, None
-        self.mem.team_reads = {}
+        self.mem.team_reads, self.mem.team_best = {}, {}
 
     def on_battle(self, screen: S.Screen, shot: Capture) -> None:
         if not self.mem.in_battle:

@@ -367,6 +367,25 @@ def test_rotation_closes_the_panel_when_no_swap_helps():
     assert bridge.clicks == [(round(T.CLOSE[0] * 1354), round(T.CLOSE[1] * 850))] and bridge.drags == []
 
 
+def test_a_kept_miscrit_goes_back_on_the_team_then_the_panel_reopens():
+    from screenbridge.targets.miscrits import team as T
+    agent, bridge = make_agent(["overworld", "team_p1", "team_drop", "team_p1", "overworld"], model="none",
+                               keep=("Dark Subterhuge",))  # fmt: skip
+    agent.run()
+    point = lambda f: (round(f[0] * 1354), round(f[1] * 850))  # noqa: E731
+    assert bridge.clicks == [point(T.OPEN), center("team_p1", "Save"), point(T.OPEN)]
+    assert bridge.drags == [((430, 465), point(T.TEAM_DROP[1]), 1500)]
+    assert agent.mem.swaps == ["Dark Subterhu... (level 34) in for Prawnja (level 6)"]
+
+
+def test_without_rotate_the_panel_closes_once_the_kept_miscrits_are_on():
+    from screenbridge.targets.miscrits import team as T
+    agent, bridge = make_agent(["team_p1"], model="none", keep=("Afterburn", "Prawnja"))
+    agent.run()
+    assert bridge.clicks == [(round(T.CLOSE[0] * 1354), round(T.CLOSE[1] * 850))] and bridge.drags == []
+    assert not agent.mem.rotate_check
+
+
 def test_a_finished_chapter_is_claimed_and_an_open_one_closed():
     sent = []
     agent, bridge = make_agent(["overworld", "questboard_claim", "questboard_open"], model="none", claim=True,

@@ -45,6 +45,9 @@ def _doctor(bridge: Bridge) -> int:
     return 0 if ok else 1
 
 
+def _names(text: str) -> tuple[str, ...]:
+    return tuple(n.strip() for n in text.split(",") if n.strip())
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="screenbridge", description=__doc__.split("\n")[0])
     parser.add_argument(
@@ -97,6 +100,14 @@ def build_parser() -> argparse.ArgumentParser:
     play.add_argument(
         "--rotate", action="store_true",
         help="keep team slots 2-4 filled with your lowest-level miscrits, so all of them level up",
+    )  # fmt: skip
+    play.add_argument(
+        "--keep", type=_names, default=(), metavar="NAMES",
+        help="comma-separated miscrits to put back on the team (slots 2-4) and never swap out",
+    )  # fmt: skip
+    play.add_argument(
+        "--skip", type=_names, default=(), metavar="NAMES",
+        help="comma-separated miscrits --rotate never swaps in, e.g. lower forms of lines you own evolved",
     )  # fmt: skip
     play.add_argument("--dry-run", action="store_true", help="read and decide, but send no input")
     play.add_argument("--run-dir", type=Path, help="log folder (default runs/<UTC time>-agent)")
@@ -187,7 +198,8 @@ def main(argv: list[str] | None = None) -> int:
                 config = Config(
                     model=args.model, vision=args.vision, battles=args.battles if args.battles is not None else 0 if args.minutes else 3, minutes=args.minutes,
                     max_steps=args.max_steps, capture=not args.no_capture, capture_at=args.capture_at,
-                    scan=not args.no_scan, rotate=args.rotate, claim=not args.no_claim, dry_run=args.dry_run,
+                    scan=not args.no_scan, rotate=args.rotate, keep=args.keep, skip=args.skip,
+                    claim=not args.no_claim, dry_run=args.dry_run,
                     run_dir=args.run_dir or default_run_dir(),
                     state_path=state, notify=args.notify, notify_every=args.notify_every,
                 )  # fmt: skip
