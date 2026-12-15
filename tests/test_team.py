@@ -107,6 +107,8 @@ def test_a_kept_miscrit_at_the_level_cap_hands_its_slot_to_the_next_name():
     bench = [Card("Queenie", 25, 0, 500), Card("Wriggledon", 20, 100, 500)]
     names = ("Dark Subterhuge", "Kingly", "Pawthorne", "Wriggledon", "Queenie")
     assert T.waiting(team, names) == [] and T.plan_keep(team, bench, names) is None  # slots 2-4 are full
+    assert T.waiting(team[:3], names) == ["Pawthorne", "Wriggledon", "Queenie"]  # one name not read: not full
+    assert T.waiting([], names) == list(names)
     assert T.plan_keep(team, bench, names[1:]) == (bench[1], 1)  # Dark Subterhuge maxed: keep order, not level
 
 

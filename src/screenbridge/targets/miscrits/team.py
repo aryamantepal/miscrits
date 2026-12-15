@@ -69,8 +69,9 @@ def note_best(best: dict[str, int], seen: list[Card]) -> None:
 
 
 def waiting(team: list[Card], keep: tuple[str, ...]) -> list[str]:
-    """The kept names still off the team, in keep order; none if kept miscrits fill slots 2-4."""
-    if all(named(c.name, keep) for c in team[1:]):
+    """The kept names not read on the team, in keep order; none if kept miscrits fill slots
+    2-4. A team with a name missing from the read doesn't count as full."""
+    if len(team) == len(TEAM_DROP) and all(named(c.name, keep) for c in team[1:]):
         return []
     return [k for k in keep if not any(named(c.name, (k,)) for c in team)]
 
