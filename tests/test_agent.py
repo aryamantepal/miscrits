@@ -7,6 +7,7 @@ from conftest import blank_capture, load_screen
 from screenbridge.errors import BridgeError
 from screenbridge.ocr import Line
 from screenbridge.ollama import OllamaError
+from screenbridge.targets.miscrits import guard
 from screenbridge.targets.miscrits import screen as S
 from screenbridge.targets.miscrits.agent import Agent, Config
 from screenbridge.targets.miscrits.runlog import RunLog
@@ -593,3 +594,68 @@ def test_one_move_many_times_is_stuck_only_if_the_enemy_loses_no_hp(hps, stuck):
     result = agent.run()
     assert result["stopped"].startswith("no progress") is stuck
     assert len(bridge.clicks) == (6 if stuck else 8)
+
+
+def test_an_open_filter_sidebar_is_closed_before_reading_the_team():
+    # As read on 2026-12-15: the sidebar shifts the panel right, so it never looks settled.
+    shifted = [
+        Line("My Miscrits", 478, 141, 112, 21, 1.0),
+        Line("Filter Miscrits", 224, 138, 124, 18, 1.0),
+        Line("Click and Drag to Change the Order of Your Party", 594, 176, 412, 20, 1.0),
+        Line("F Close Filters", 468, 690, 100, 14, 1.0),
+        Line("Save", 1052, 690, 36, 12, 1.0),
+    ]
+    agent, bridge = make_agent([shifted], model="none", keep=("Kingly",))
+    agent.run()
+    assert bridge.clicks == [(518, 697)]
+    assert bridge.drags == []
+
+
+def test_training_does_not_cancel_the_kept_team_check():
+    agent, _ = make_agent(["level_up"], model="none", keep=("Kingly",))
+    agent.mem.train_clicked = True
+    agent.on_level_up(S.Screen("level_up", load_screen("level_up")[0], 1354, 850), blank_capture())
+    assert agent.mem.rotate_check
+
+
+def test_an_ability_in_a_no_click_zone_is_never_offered():
+    # As read on 2026-12-15: DEBILITATE sits where the overworld has Get Miscrits.
+    lines = [
+        Line("Afterburn", 362, 34, 54, 10), Line("194/194", 430, 54, 54, 16), Line("Capture!", 630, 98, 102, 22),
+        Line("36%", 660, 126, 36, 16), Line("Abilities", 324, 726, 74, 18), Line("Items", 480, 725, 52, 19),
+        Line("It's your turn!", 618, 724, 84, 12), Line("MIGHTY BASH", 346, 786, 122, 18),
+        Line("Stalkra", 914, 34, 40, 10), Line("121/121", 992, 54, 44, 14), Line("BRIMSTONE", 746, 786, 100, 19),
+        Line("DEBILITATE", 940, 783, 100, 21),
+    ]  # fmt: skip
+    agent, bridge = make_agent([lines], model="none")
+    agent.run()
+    assert len(bridge.clicks) == 1
+    assert bridge.clicks[0] != (990, 794)
+    assert bridge.clicks[0][0] < 900
+
+
+@pytest.mark.parametrize("label, free", [("TRAIN NOW", True), ("TRAINNOW", True), ("TRAIN for 5", False), ("TRAINfor5", False)])
+def test_train_now_is_read_with_or_without_its_space(label, free):
+    # "TRAINNOW" as read on 2026-12-15, when the agent reselected Kingly until it stopped.
+    lines = [
+        Line("Choose a Miscrit to Train", 344, 168, 170, 16), Line("Kingly", 404, 288, 42, 12),
+        Line("READY TO TRAIN", 432, 308, 90, 16), Line(label, 642, 170, 108, 18),
+    ]  # fmt: skip
+    agent, bridge = make_agent([lines], model="none")
+    agent.run()
+    assert ((696, 179) in bridge.clicks) == free
+    assert agent.mem.train_clicked == free
+
+
+def test_the_rank_up_card_is_dismissed_and_the_guard_allows_it():
+    # As read on 2026-12-15: the card covers the map, whose text still shows through.
+    lines = [
+        Line("My", 538, 22, 24, 10), Line("Train", 586, 26, 34, 12), Line("Rank Up!", 582, 266, 92, 20),
+        Line("Evolved Genesis", 630, 300, 118, 18), Line("Your Rankis", 620, 482, 100, 16),
+        Line("You gained 1 Platinum!", 622, 514, 140, 14), Line("Okay", 654, 566, 46, 18),
+        Line("Get Miscrits", 928, 772, 86, 16),
+    ]  # fmt: skip
+    guard.check(lines, 677, 575, 1356, 848)  # raises if it would refuse
+    agent, bridge = make_agent([lines], model="none", keep=("Kingly",))
+    agent.run()
+    assert bridge.clicks == [(677, 575)]

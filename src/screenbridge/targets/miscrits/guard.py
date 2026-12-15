@@ -99,6 +99,11 @@ def _inside(zone: tuple[float, float, float, float], x: float, y: float, width: 
     return x0 * width <= x <= x1 * width and y0 * height <= y <= y1 * height
 
 
+def in_no_click_zone(x: float, y: float, width: int, height: int) -> bool:
+    """Will check always refuse (x, y)? For callers that can leave the button alone."""
+    return any(_inside(zone, x, y, width, height) for zone in NO_CLICK_ZONES.values())
+
+
 def check(lines: list[Line], x: float, y: float, width: int, height: int, png: bytes | None = None) -> None:
     """Refuses (x, y) if it could spend currency. png, the screenshot the lines came from,
     lets a zone allow a free icon it recognizes; without it, every zone refuses."""
