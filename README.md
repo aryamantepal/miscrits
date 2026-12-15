@@ -84,7 +84,7 @@ Every click and drag on the Miscrits window first goes through [`guard.py`](src/
 
 - the point is on a button that shows a price ("TRAIN for 5", "EVOLVE NOW for 18", "Attempt for 10", anything with "for <number>", "buy", "purchase" or "Platinum");
 - a price is on screen and the point is on **Yes**, **Confirm**, **Accept**, **Buy** or **OK**, or anywhere just below a priced question ("Add 1 extra stat points to Ancestrike for 1 Platinum?") other than **No**, **Cancel**, **Close** or **X**;
-- the point is on the currency **+** buttons (top right, and across the top of the Inventory while it's open), the Train panel's icon buttons above its XP hexagon (gear, star, and the **↑** that buys stat points), or the shop (**Get Miscrits**);
+- the point is on the currency **+** buttons (top right, on the Virtue bar, and across the top of the Inventory while it's open), the Train panel's icon buttons above its XP hexagon (gear, star, and the **↑** that buys stat points), or the shop (**Get Miscrits**);
 - the text near the point slid between two reads 0.15 s apart, as happens while a panel slides in, or the text under the point changed. Numbers that only count up in place, like a Level Up card's stats, don't count as movement.
 
 A refused click returns an error that starts with `Refused:`. The guard has no off switch. It doesn't cover keys, so an agent shouldn't press Return on a purchase dialog.
