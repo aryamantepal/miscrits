@@ -85,6 +85,7 @@ def test_a_kept_miscrit_goes_back_into_the_first_free_slot():
     assert T.plan_keep(team, bench, ("Kingly", "Dark Subterhuge", "Pawthorne")) == (bench[0], 2)
     assert T.plan_keep(team[:3], bench, ("Dark Subterhuge",)) is None  # a name not read shifts the slots
     assert T.plan_keep(team, bench, ("Kingly", "Flue", "Aebex", "Pawthorne")) is None  # no free slot
+    assert T.plan_keep(team, [Card("Kingly", 1, 0, 500)], ("Kingly",)) is None  # a spare copy of a kept one
 
 
 def test_rotation_leaves_out_spare_copies_skip_names_and_kept_miscrits():

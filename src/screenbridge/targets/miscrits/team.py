@@ -71,7 +71,8 @@ def plan_keep(team: list[Card], bench: list[Card], keep: tuple[str, ...]) -> tup
     if len(team) != len(TEAM_DROP):  # a name not read would shift the slot numbers
         return None
     free = [i for i, c in enumerate(team) if i > 0 and not named(c.name, keep)]
-    card = next((c for c in bench if named(c.name, keep)), None)
+    missing = [k for k in keep if not any(named(c.name, (k,)) for c in team)]  # not a spare copy's
+    card = next((c for c in bench if named(c.name, missing)), None)
     return (card, free[0]) if card and free else None
 
 
