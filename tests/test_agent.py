@@ -543,3 +543,40 @@ def test_the_spawn_list_popup_is_closed():
     agent, bridge = make_agent(["spawn_list"], model="none")
     agent.run()
     assert bridge.clicks == [center("spawn_list", "Close")]
+
+
+def win(*gains, ready=False):
+    """The win summary, with the text the XP bars show at that moment."""
+    lines = [ln for ln in load_screen("win")[0] if "xp" not in ln.text.lower() and "READY" not in ln.text]
+    lines += [Line(g, 440, 320 + 30 * i, 60, 14) for i, g in enumerate(gains)]
+    return lines + ([Line("READY TO TRAIN", 440, 480, 90, 10)] if ready else [])
+
+
+@pytest.mark.parametrize("summary, visits", [
+    (win("+38xp", "+38xp", "+38xp"), False),
+    (win("+38xp", "+38xp", ready=True), True),
+    (win("27/29", "0/29"), True),  # 2056Z step 2350: the gains weren't up yet, and three could train
+])  # fmt: skip
+def test_the_train_panel_is_skipped_only_when_the_summary_shows_nothing_to_train(summary, visits):
+    agent, bridge = make_agent(["battle_wait", summary, "overworld"], model="none", battles=5)
+    agent.run()
+    assert (bridge.clicks[-1] == center("overworld", "Train")) is visits
+
+
+def test_the_first_train_visit_happens_even_with_nothing_to_train():
+    agent, _ = make_agent(["battle_wait", win("+38xp")], model="none", battles=5, scan=True)
+    agent.run()
+    assert agent.mem.train_check  # it reads the collection
+
+
+def test_the_model_is_not_asked_when_the_best_move_is_on_record():
+    state = State()
+    for ability, damage in (("MGHTY BASH", 40), ("BRIMSTONE", 63)):
+        state.hit("Mech", ability, damage)
+    agent, bridge = make_agent(["battle_turn"], state=state, capture=False)  # asking fails the test
+    agent._untried = lambda *a: None
+    agent.run()
+    assert bridge.clicks == [center("battle_turn", "BRIMSTONE")]
+    b = {"enemy": "Mech"}
+    assert not agent._clear_best(b, ["BASTION"], [])  # nothing on record for it
+    assert not agent._clear_best(b, ["BRIMSTONE"], [{"id": "capture"}])

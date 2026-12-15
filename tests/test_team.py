@@ -90,16 +90,34 @@ def test_a_kept_miscrit_goes_back_into_the_first_free_slot():
 
 
 def test_rotation_leaves_out_spare_copies_skip_names_and_kept_miscrits():
-    team = [Card("Afterburn", 35, 0, 300), Card("Kingly", 20, 100, 300), Card("Flue", 6, 200, 300),
+    team = [Card("Afterburn", 35, 0, 300), Card("Kingly", 20, 100, 300), Card("Rexie", 6, 200, 300),
             Card("Dark Quirk", 4, 300, 300)]  # fmt: skip
-    bench = [Card("Flue", 1, 0, 500), Card("Dark Quirk", 1, 100, 500), Card("Nessy", 2, 200, 500),
+    bench = [Card("Rexie", 1, 0, 500), Card("Dark Quirk", 1, 100, 500), Card("Nessy", 2, 200, 500),
              Card("Aebex", 1, 300, 500)]  # fmt: skip
-    # Flue 1 and Aebex 1 are spares (an Aebex 7 was on an earlier page); Kingly stays
+    # Rexie 1 and Aebex 1 are spares (an Aebex 7 was on an earlier page); Kingly stays
     low, slot = plan_swap(team, bench, keep=("Kingly",), skip=("Dark Quirk",), best={"aebex": 7})
     assert (low.name, slot) == ("Nessy", 3)  # the skipped Dark Quirk goes out first, margin or not
     low, slot = plan_swap(team, bench, keep=("Kingly",), best={"aebex": 7})
-    assert (low.name, slot) == ("Nessy", 2)  # Dark Quirk 1 is a spare too; Flue 6 goes out
-    assert plan_swap(team, bench, keep=("Kingly", "Flue", "Dark Quirk")) is None
+    assert (low.name, slot) == ("Nessy", 2)  # Dark Quirk 1 is a spare too; Rexie 6 goes out
+    assert plan_swap(team, bench, keep=("Kingly", "Rexie", "Dark Quirk")) is None
+
+
+def test_lower_forms_of_an_owned_miscrit_are_left_out():
+    team = [Card(n, lv, 100 * i, 300) for i, (n, lv) in enumerate([("Afterburn", 35), ("Nessy", 9), ("Rexie", 8), ("Mech", 8)])]
+    bench = [Card("Dark Quirk", 1, 0, 500), Card("Flue", 1, 100, 500), Card("Quirk", 3, 200, 500)]
+    low, slot = plan_swap(team, bench, owned=["Dark Subterhuge"])
+    assert (low.name, slot) == ("Quirk", 1)  # a plain Quirk is another line than the Dark one
+    assert plan_swap(team, bench[:2], owned=["Dark Subterhuge"]) is None  # Flue became Afterburn, on the team
+    assert plan_swap(team, bench[:1], owned=["Subterhuge"])[0].name == "Dark Quirk"
+    team[3] = Card("Dark Quirk", 4, 300, 300)
+    assert plan_swap(team, [Card("Aebex", 4, 0, 500)], owned=["Dark Subterhuge"])[1] == 3  # goes out, margin or not
+
+
+def test_later_forms_read_cut_names_and_leave_unknown_ones_alone():
+    assert T.later_forms("Dark Quirk")[-1] == "Dark Subterhuge"
+    assert T.later_forms("Dark Centaurp...") == ("Dark Subterhuge",)
+    assert T.later_forms("Ancestrike") == ("Kingly",) and "Pawthorne" in T.later_forms("Dandylion")
+    assert T.later_forms("Afterburn") == T.later_forms("Aebex") == T.later_forms("Electro...") == ()
 
 
 def test_a_kept_miscrit_at_the_level_cap_hands_its_slot_to_the_next_name():

@@ -439,6 +439,10 @@ class Agent:
             self.state.count("wins")
             self._battle_over()
         self._dismiss(screen, r"^continue$", "Continue")
+        # Decided on the frame Continue is clicked on, the last one. A run's first visit
+        # also reads the collection, so that one always happens.
+        if self.mem.scanned or not self.config.scan:
+            self.mem.train_check = not S.nothing_to_train(screen)
 
     def on_lose(self, screen: S.Screen, shot: Capture) -> None:
         if self.mem.in_battle:
@@ -558,7 +562,7 @@ class Agent:
             return
         for read, card in zip(reads, team, strict=True):
             card.level = T.agree(read)
-        plan = T.plan_swap(team, bench, keep=keep, skip=self.config.skip, best=mem.team_best)
+        plan = T.plan_swap(team, bench, keep=keep, skip=self.config.skip, best=mem.team_best, owned=self.state.owned)
         if plan is None:
             self.entry["team"] = [(c.name, c.level) for c in team]
             self.click(*screen.at(*T.CLOSE), "close My Miscrits (no swap needed)")
@@ -621,6 +625,8 @@ class Agent:
         untried = None if any(m["id"] == "capture" for m in menu) else self._untried(b, list(abilities))
         if untried:
             choice, reason, source = f"ability:{untried}", "no damage record yet: measure it", "explore"
+        elif self._clear_best(b, list(abilities), menu):
+            choice, reason, source = self.default_choice(state, menu), "best damage on this enemy", "rules"
         else:
             choice, reason, source = self.decide(state, menu, shot)
         self.entry.update(decision={
@@ -789,6 +795,13 @@ class Agent:
             if overall is None or overall >= WEAK:
                 return name
         return None
+
+    def _clear_best(self, b: dict, abilities: list[str], menu: list[dict]) -> bool:
+        """An ability has a good record on this enemy, so the best one is a lookup. Asking the
+        model took about 4 s a turn, and it named the highest number all 147 times."""
+        if self.config.vision or any(m["id"] == "capture" for m in menu):
+            return False
+        return any((self.state.average(n, b["enemy"]) or 0) >= WEAK for n in abilities)
 
     def _record_damage(self, b: dict | None) -> None:
         move = self.mem.last_move

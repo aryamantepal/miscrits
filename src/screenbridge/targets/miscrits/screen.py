@@ -119,6 +119,12 @@ def battle(screen: Screen) -> dict:
     }
 
 
+def nothing_to_train(screen: Screen) -> bool:
+    """The win summary shows the XP gains and no READY TO TRAIN. The gains appear last: before
+    them, the bars still show the old XP and no READY, so that frame says nothing."""
+    return bool(screen.find(r"^\+\s*\d+\s*xp")) and not screen.find(r"ready")
+
+
 def summary_name_lines(screen: Screen) -> list[Line]:
     """The player's in-game name on the win summary, so logs can leave it out."""
     head = screen.find(r"^summary:?$")

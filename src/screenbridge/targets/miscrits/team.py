@@ -17,9 +17,11 @@ Subterhuge owned). The game shows no evolution lines, so those come in as skip n
 
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from ...ocr import Line
+from .evolutions import LINES, VARIANTS
 from .screen import MAX_LEVEL_TEXT
 
 MARGIN = 2  # swap only for a bench miscrit at least this many levels below a team member
@@ -61,6 +63,19 @@ def named(name: str, names: tuple[str, ...] | list[str]) -> bool:
     return False
 
 
+def later_forms(name: str) -> tuple[str, ...]:
+    """What name evolves into, in order; () for a final form, an unknown name, or a cut name
+    that fits more than one miscrit."""
+    variant = next((f"{v} " for v in VARIANTS if name.casefold().startswith(f"{v} ".casefold())), "")
+    found = [
+        tuple(variant + later for later in line[i + 1 :])
+        for line in LINES
+        for i, form in enumerate(line)
+        if named(name, (variant + form,))
+    ]
+    return found[0] if len(found) == 1 else ()
+
+
 def note_best(best: dict[str, int], seen: list[Card]) -> None:
     """Keep the highest level read for each name, to spot spare copies."""
     for c in seen:
@@ -90,19 +105,25 @@ def plan_keep(team: list[Card], bench: list[Card], keep: tuple[str, ...]) -> tup
 def plan_swap(
     team: list[Card], bench: list[Card], margin: int = MARGIN,
     keep: tuple[str, ...] = (), skip: tuple[str, ...] = (), best: dict[str, int] | None = None,
+    owned: Iterable[str] = (),
 ) -> tuple[Card, int] | None:  # fmt: skip
     """One swap toward the lowest levels: (bench card, team slot index), or None.
 
     The lowest-level bench card replaces the highest-level team member in slots 2-4, if it
     is at least margin levels lower. Slot 1 is the fighter and never changes, and kept
     miscrits never leave. Unwanted miscrits (skip names, and spare copies: below the best
-    level in best, the team or this page) never come in, and go out first, margin or not.
+    level in best, the team or this page, or a lower form of a miscrit in owned, the team or
+    this page) never come in, and go out first, margin or not.
     """
     best = dict(best or {})
     note_best(best, team + bench)
+    have = {*owned, *(c.name for c in team + bench)}
 
     def unwanted(c: Card) -> bool:
-        return named(c.name, skip) or c.level < best.get(c.name.casefold(), 0)
+        if named(c.name, skip) or c.level < best.get(c.name.casefold(), 0):
+            return True
+        later = later_forms(c.name)
+        return bool(later) and any(named(name, later) for name in have)
 
     bench = [c for c in bench if c.level is not None and not unwanted(c)]
     slots = [(i, c) for i, c in enumerate(team) if i > 0 and c.level is not None and not named(c.name, keep)]
