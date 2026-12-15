@@ -5,7 +5,8 @@
 - owned: every miscrit seen in the player's collection or captured, with its level and
   whether it was on the team when last seen. The agent doesn't capture these again, and
   captures nothing until collection_read says a scan reached the end of the list.
-- damage: what each ability did to each enemy species, the last DAMAGE_KEEP hits.
+- damage: what each ability did to each enemy species, the last DAMAGE_KEEP hits. Files
+  from before DAMAGE_RULES 2 counted knockouts as full hits, so their damage is dropped.
 - quests: daily quests the game reported as completed.
 - totals: runs, battles, wins, captures and trainings over all runs.
 
@@ -20,8 +21,11 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .screen import MAX_LEVEL_TEXT
+
 DEFAULT_PATH = Path.home() / ".screenbridge" / "miscrits.json"
 DAMAGE_KEEP = 10
+DAMAGE_RULES = 2
 
 
 def _now() -> str:
@@ -33,6 +37,7 @@ class State:
     owned: dict[str, dict] = field(default_factory=dict)
     captured: list[dict] = field(default_factory=list)
     damage: dict[str, dict[str, list[int]]] = field(default_factory=dict)
+    damage_rules: int = DAMAGE_RULES
     quests: list[dict] = field(default_factory=list)
     totals: dict[str, int] = field(default_factory=dict)
     collection_read: str | None = None  # when a scan last reached the end of the list
@@ -45,6 +50,9 @@ class State:
         try:
             data = json.loads(path.read_text())
             known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__ and k != "path"}
+            if known.get("damage_rules") != DAMAGE_RULES:
+                known.update(damage={}, damage_rules=DAMAGE_RULES)
+            known["owned"] = {n: v for n, v in known.get("owned", {}).items() if not MAX_LEVEL_TEXT.match(n)}
             return cls(**known, path=path)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             # A damaged file must not block every later run: keep it aside and start over.
@@ -92,6 +100,14 @@ class State:
         hits = self.damage.setdefault(enemy, {}).setdefault(ability, [])
         hits.append(damage)
         del hits[:-DAMAGE_KEEP]
+
+    def knockout(self, enemy: str, ability: str, hp_before: tuple[int, int]) -> None:
+        """A knockout only shows that the hit does at least the HP that was left. Count it
+        when that raises the average, or as a first record when it took the enemy's full HP."""
+        left, full = hp_before
+        average = self.average(ability, enemy)
+        if left >= full if average is None else left > average:
+            self.hit(enemy, ability, left)
 
     def average(self, ability: str, enemy: str | None = None) -> float | None:
         """Mean damage of ability against enemy, or against every enemy when enemy is None."""

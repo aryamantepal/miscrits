@@ -131,3 +131,12 @@ def test_an_empty_third_slot_is_refused():
     lines, w, h = load_screen("train_free")
     with pytest.raises(BridgeError, match="up arrow"):
         check(lines, 957, 264, w, h, blank.getvalue())
+
+
+@pytest.mark.parametrize("size, ok", [((1354, 850), True), ((1440, 900), True), ((1728, 1085), True),
+                                      ((1280, 748), False), ((1354, 900), False)])  # fmt: skip
+def test_a_view_of_another_shape_is_refused(size, ok):
+    if ok:
+        return check([], size[0] / 2, size[1] / 2, *size)
+    with pytest.raises(BridgeError, match="fullscreen"):
+        check([], size[0] / 2, size[1] / 2, *size)

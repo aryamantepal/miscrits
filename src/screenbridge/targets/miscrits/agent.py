@@ -48,8 +48,7 @@ Goals:
 - If "capture" is in the menu, choose it: it is only offered when the chance is high
   and the player doesn't own this species yet.
 - Otherwise pick the ability with the highest average in damage_vs_this_enemy, or in
-  damage_vs_any when this enemy has no record (null). Try an ability with no record
-  when every recorded one averages under 15.
+  damage_vs_any when this enemy has no record (null).
 """
 
 SETTLE_S = 1.0  # after an action, before the next screenshot
@@ -58,6 +57,7 @@ SEARCH_TIMEOUT_S = 6.0  # a search spot that starts no battle by then is on cool
 TURN_TIMEOUT_S = 8.0  # wait this long for a clicked move to play out
 MAX_IDLE = 25  # consecutive unknown or loading screens before giving up
 MAX_REPEAT = 6  # the same action on the same screen this many times in a row: stuck
+WEAK = 15  # an ability averaging under this everywhere isn't worth measuring per enemy
 MAX_REFUSED = 12  # this many refused clicks in a row: the guard won't let play go on
 KEEP_SWAPS = 6  # most swaps per run that put kept miscrits back, in case a drop doesn't take
 LEVEL_WAITS = 2  # reads to wait for a Level Up card's text to stop zooming in
@@ -82,7 +82,7 @@ class Config:
     capture_at: int = 80
     scan: bool = True  # read the whole collection on the first Train panel visit
     rotate: bool = False  # swap low-level miscrits into team slots 2-4 (see team.py)
-    keep: tuple[str, ...] = ()  # put these back on the team, and never swap them out
+    keep: tuple[str, ...] = ()  # put these back on the team, and keep them until LEVEL_CAP
     skip: tuple[str, ...] = ()  # never swap these in (lower forms of lines owned evolved)
     claim: bool = True  # claim finished story chapters' rewards on the Questboard (free)
     dry_run: bool = False
@@ -130,6 +130,8 @@ class Memory:
     train_check: bool = False
     last_move: dict | None = None
     damage: list[dict] = field(default_factory=list)
+    tried: set = field(default_factory=set)  # (enemy, ability) measured or attempted this run
+    maxed: set = field(default_factory=set)  # kept names seen at the level cap
     abilities: list[str] = field(default_factory=list)
     cold: list[tuple[float, float]] = field(default_factory=list)
     search: tuple[float, float, float] | None = None
@@ -361,6 +363,8 @@ class Agent:
             level = S.read_level(raw, self.state.level(name))
             if level is not None:
                 self.state.saw(name, level)
+                if level >= T.LEVEL_CAP and self.config.keep:
+                    self.mem.rotate_check = True  # its slot can go to the next kept miscrit
                 # One card per training, shown for a few reads; two Mechs can both reach 3.
                 if self.mem.leveled_for != self.mem.trained:
                     self.mem.leveled_for = self.mem.trained
@@ -526,13 +530,15 @@ class Agent:
         reads = [mem.team_reads.setdefault((i, c.name), []) for i, c in enumerate(team)]
         for read, card in zip(reads, team, strict=True):
             read.append(card.options)
-        kept = T.plan_keep(team, bench, self.config.keep) if mem.keep_swaps < KEEP_SWAPS else None
+        mem.maxed |= {k for k in self.config.keep for c in team + bench if c.maxed and T.named(c.name, (k,))}
+        keep = self._keep()
+        kept = T.plan_keep(team, bench, keep) if mem.keep_swaps < KEEP_SWAPS else None
         if kept:
             if self._swap(screen, team, *kept):
                 mem.keep_swaps += 1
                 mem.keep_more = True
             return
-        if not self.config.rotate and all(any(T.named(c.name, (k,)) for c in team) for k in self.config.keep):
+        if not self.config.rotate and not T.waiting(team, keep):
             self.click(*screen.at(*T.CLOSE), "close My Miscrits (the kept miscrits are on the team)")
             self._team_done()
             return
@@ -552,13 +558,18 @@ class Agent:
             return
         for read, card in zip(reads, team, strict=True):
             card.level = T.agree(read)
-        plan = T.plan_swap(team, bench, keep=self.config.keep, skip=self.config.skip, best=mem.team_best)
+        plan = T.plan_swap(team, bench, keep=keep, skip=self.config.skip, best=mem.team_best)
         if plan is None:
             self.entry["team"] = [(c.name, c.level) for c in team]
             self.click(*screen.at(*T.CLOSE), "close My Miscrits (no swap needed)")
             self._team_done()
             return
         self._swap(screen, team, *plan)
+
+    def _keep(self) -> tuple[str, ...]:
+        """The kept miscrits that still earn XP."""
+        done = self.mem.maxed
+        return tuple(k for k in self.config.keep if k not in done and self.state.level(k) != T.LEVEL_CAP)
 
     def _swap(self, screen: S.Screen, team: list[T.Card], card: T.Card, slot: int) -> bool:
         out = team[slot]
@@ -607,7 +618,11 @@ class Agent:
             "damage_vs_this_enemy": {n: self.state.average(n, b["enemy"]) for n in abilities},
             "damage_vs_any": {n: self.state.average(n) for n in abilities},
         }  # fmt: skip
-        choice, reason, source = self.decide(state, menu, shot)
+        untried = None if any(m["id"] == "capture" for m in menu) else self._untried(b, list(abilities))
+        if untried:
+            choice, reason, source = f"ability:{untried}", "no damage record yet: measure it", "explore"
+        else:
+            choice, reason, source = self.decide(state, menu, shot)
         self.entry.update(decision={
             "choice": choice, "reason": reason, "by": source, "state": state, "menu": [m["id"] for m in menu],
         })  # fmt: skip
@@ -620,6 +635,7 @@ class Agent:
         name = choice.removeprefix("ability:")
         if self.click_line(abilities[name], name):
             self.mem.last_move = {"enemy": b["enemy"], "ability": name, "hp_before": b["enemy_hp"]}
+            self.mem.tried.add((b["enemy"], name))
             self._moved()
 
     def on_overworld(self, screen: S.Screen, shot: Capture) -> None:
@@ -751,11 +767,28 @@ class Agent:
     def _ability(self, text: str) -> str:
         """One name per ability, though the OCR reads MIGHTY BASH as MGHTY BASH at times."""
         name = " ".join(text.upper().split())
-        match = difflib.get_close_matches(name, self.mem.abilities, n=1, cutoff=0.8)
+        known = self.mem.abilities + [a for hits in self.state.damage.values() for a in hits]
+        match = difflib.get_close_matches(name, known, n=1, cutoff=0.8)
         if match:
             return match[0]
         self.mem.abilities.append(name)
         return name
+
+    def _untried(self, b: dict, abilities: list[str]) -> str | None:
+        """An ability to measure on this enemy, or None. In code, because the model picked the
+        one recorded ability 147 times out of 147. Each is tried once per enemy species and
+        run, at the enemy's full HP (a knockout measures little) and with my HP over half.
+        One that does next to nothing everywhere (BASTION only raises defense) is left out."""
+        enemy, hp, mine = b["enemy"], b["enemy_hp"], b["my_hp"]
+        if not enemy or not hp or hp[0] < hp[1] or not mine or 2 * mine[0] < mine[1]:
+            return None
+        for name in abilities:
+            if (enemy, name) in self.mem.tried or self.state.average(name, enemy) is not None:
+                continue
+            overall = self.state.average(name)
+            if overall is None or overall >= WEAK:
+                return name
+        return None
 
     def _record_damage(self, b: dict | None) -> None:
         move = self.mem.last_move
@@ -768,9 +801,12 @@ class Agent:
         else:
             return
         damage = move["hp_before"][0] - after
-        self.mem.damage.append({"enemy": move["enemy"], "ability": move["ability"], "damage": damage})
-        if move["enemy"]:
+        hit = {"enemy": move["enemy"], "ability": move["ability"], "damage": damage}
+        self.mem.damage.append(hit if after else {**hit, "knockout": True})
+        if move["enemy"] and after:
             self.state.hit(move["enemy"], move["ability"], damage)
+        elif move["enemy"]:
+            self.state.knockout(move["enemy"], move["ability"], move["hp_before"])
         self.mem.last_move = None
 
     def default_choice(self, state: dict, menu: list[dict]) -> str:

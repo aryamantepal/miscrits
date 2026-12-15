@@ -86,9 +86,19 @@ def _xp_hexagon(png: bytes, fx: float, fy: float) -> bool:
     return pale_blue or xp_green
 
 
+VIEW = (1354, 850)  # the fullscreen view every zone was measured on
+VIEW_SLACK = 0.02  # MacBook screens differ by under 1%; a title bar or a resized window by more
+
+
 def check(lines: list[Line], x: float, y: float, width: int, height: int, png: bytes | None = None) -> None:
     """Refuses (x, y) if it could spend currency. png, the screenshot the lines came from,
     lets a zone allow a free icon it recognizes; without it, every zone refuses."""
+    if abs(width / height / (VIEW[0] / VIEW[1]) - 1) > VIEW_SLACK:
+        raise BridgeError(
+            f"Refused: the game view is {width}x{height}, not the shape of the {VIEW[0]}x{VIEW[1]} "
+            "fullscreen view the no-click zones were measured on, so a paid button could be "
+            "anywhere. Put the game in fullscreen."
+        )
     for name, (x0, y0, x1, y1) in _zones(lines).items():
         if x0 * width <= x <= x1 * width and y0 * height <= y <= y1 * height:
             if png is not None and name in FREE_ICON and FREE_ICON[name](png):

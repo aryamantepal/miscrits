@@ -20,8 +20,10 @@ import re
 from dataclasses import dataclass
 
 from ...ocr import Line
+from .screen import MAX_LEVEL_TEXT
 
 MARGIN = 2  # swap only for a bench miscrit at least this many levels below a team member
+LEVEL_CAP = 35  # the game shows "MAX LEVEL" here, and the miscrit earns no more XP
 MAX_LEVEL = 60  # a reading above this has a stray digit on its end
 DRAG_MS = 1500
 
@@ -45,6 +47,7 @@ class Card:
     x: float  # where to grab it, or drop onto it, in screenshot pixels
     y: float
     options: frozenset[int] = frozenset()  # team cards: every level this read can mean
+    maxed: bool = False  # at LEVEL_CAP
 
 
 def named(name: str, names: tuple[str, ...] | list[str]) -> bool:
@@ -65,14 +68,22 @@ def note_best(best: dict[str, int], seen: list[Card]) -> None:
             best[c.name.casefold()] = max(c.level, best.get(c.name.casefold(), 0))
 
 
+def waiting(team: list[Card], keep: tuple[str, ...]) -> list[str]:
+    """The kept names not read on the team, in keep order; none if kept miscrits fill slots
+    2-4. A team with a name missing from the read doesn't count as full."""
+    if len(team) == len(TEAM_DROP) and all(named(c.name, keep) for c in team[1:]):
+        return []
+    return [k for k in keep if not any(named(c.name, (k,)) for c in team)]
+
+
 def plan_keep(team: list[Card], bench: list[Card], keep: tuple[str, ...]) -> tuple[Card, int] | None:
-    """Put a kept miscrit back on the team: (bench card, slot index), or None. It takes the
-    first of slots 2-4 that holds no kept miscrit; slot 1 is the fighter and never changes."""
+    """Put a kept miscrit back on the team: (bench card, slot index), or None. The first
+    name in keep that's on this page takes the first of slots 2-4 that holds no kept
+    miscrit; slot 1 is the fighter and never changes. Leave maxed miscrits out of keep."""
     if len(team) != len(TEAM_DROP):  # a name not read would shift the slot numbers
         return None
     free = [i for i, c in enumerate(team) if i > 0 and not named(c.name, keep)]
-    missing = [k for k in keep if not any(named(c.name, (k,)) for c in team)]  # not a spare copy's
-    card = next((c for c in bench if named(c.name, missing)), None)
+    card = next((c for k in waiting(team, keep) for c in bench if named(c.name, (k,))), None)
     return (card, free[0]) if card and free else None
 
 
@@ -121,6 +132,13 @@ def _xp_max(lines: list[Line], name: Line) -> int | None:
     return None
 
 
+def _maxed(lines: list[Line], name: Line) -> bool:
+    return any(
+        MAX_LEVEL_TEXT.match(ln.text) and 30 <= ln.y - name.y <= 55 and name.x - 15 <= ln.x <= name.x + 140
+        for ln in lines
+    )
+
+
 def _level(xp_max: int | None, ceiling: float = MAX_LEVEL) -> int | None:
     """The OCR tacks a stray digit onto XP numbers ("9791" for 979, "101" for 10). A level
     above the ceiling means one: try again without the last digit."""
@@ -160,22 +178,26 @@ def cards(lines: list[Line], width: int, height: int) -> tuple[list[Card], list[
     """(team, bench on this page), each card with its level and the point to drag it by."""
     def is_name(ln: Line) -> bool:
         text = ln.text.strip()
-        return bool(re.match(_NAME, text)) and text.lower() not in _NOT_NAMES and 0.25 * width < ln.x < 0.75 * width
+        if text.lower() in _NOT_NAMES or MAX_LEVEL_TEXT.match(text):
+            return False
+        return bool(re.match(_NAME, text)) and 0.25 * width < ln.x < 0.75 * width
 
     team, bench = [], []
     for ln in lines:
         if not is_name(ln):
             continue
-        xp = _xp_max(lines, ln)
+        xp, maxed = _xp_max(lines, ln), _maxed(lines, ln)
         if _TEAM_NAMES[0] * height <= ln.y <= _TEAM_NAMES[1] * height:
-            team.append(Card(ln.text.strip(), _level(xp), ln.x + 27, 0.341 * height, level_options(xp)))
+            level, options = (LEVEL_CAP, frozenset({LEVEL_CAP})) if maxed else (_level(xp), level_options(xp))
+            team.append(Card(ln.text.strip(), level, ln.x + 27, 0.341 * height, options, maxed))
         elif any(abs(ln.y - row * height) <= _ROW * height for row in _BENCH_ROWS):
-            bench.append(Card(ln.text.strip(), xp, ln.x + 22, ln.y + 21))
+            bench.append(Card(ln.text.strip(), xp, ln.x + 22, ln.y + 21, maxed=maxed))
     team.sort(key=lambda c: c.x)
     bench.sort(key=lambda c: (round(c.y / 40), c.x))  # reading order: row by row
     ceiling: float = MAX_LEVEL  # the bench is sorted by level, highest first
     for card in bench:
-        card.level = _level(card.level, ceiling)  # level held the raw XP until now
+        # level held the raw XP until now
+        card.level = LEVEL_CAP if card.maxed else _level(card.level, ceiling)
         if card.level is not None:
             ceiling = card.level
     return team, bench

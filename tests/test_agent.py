@@ -150,6 +150,54 @@ def test_damage_is_recorded_from_the_next_turn():
     assert agent.mem.damage == [{"enemy": "Mech", "ability": "MIGHTY BASH", "damage": 63}]
 
 
+def test_a_knockout_counts_only_when_it_says_something():
+    agent, _ = make_agent([], model="none")
+
+    def knock_out(ability, hp):
+        agent.mem.last_move = {"enemy": "Mech", "ability": ability, "hp_before": hp}
+        agent._record_damage(None)
+        return agent.state.average(ability, "Mech")
+
+    assert knock_out("BRIMSTONE", (14, 92)) is None  # it took what was left: no record
+    agent.state.hit("Mech", "MGHTY BASH", 66)
+    assert knock_out("MGHTY BASH", (14, 92)) == 66
+    assert knock_out("MGHTY BASH", (80, 92)) == 73  # at least 80, so the average is too low
+    assert knock_out("BRIMSTONE", (92, 92)) == 92
+    assert agent.mem.damage[0] == {"enemy": "Mech", "ability": "BRIMSTONE", "damage": 14, "knockout": True}
+
+
+def at_full_hp(hp="92/92"):
+    lines = load_screen("battle_turn")[0]
+    return [Line(hp, ln.x, ln.y, ln.w, ln.h) if ln.x > 800 and ln.y < 90 and "/" in ln.text else ln for ln in lines]
+
+
+def test_unrecorded_abilities_are_measured_at_full_hp_before_the_model_chooses():
+    state = State()
+    for ability, damage in (("MGHTY BASH", 63), ("BASTION", 0)):
+        state.hit("Aebex", ability, damage)
+    state.hit("Mech", "MGHTY BASH", 63)
+    asked = lambda *a, **k: {"action": "ability:MGHTY BASH", "reason": "best"}  # noqa: E731
+    agent, bridge = make_agent([at_full_hp()], ask=asked, state=state, capture=False)
+    agent.run()  # BASTION did nothing to Aebex, so it isn't tried on Mech
+    assert bridge.clicks == [center("battle_turn", "BRIMSTONE")]
+    b = {"enemy": "Mech", "enemy_hp": (92, 92), "my_hp": (166, 168)}
+    assert agent._untried(b, ["MGHTY BASH", "BASTION", "BRIMSTONE"]) is None  # once per run
+    assert agent._untried(b, ["DEBILITATE"]) == "DEBILITATE"
+    assert agent._untried({**b, "enemy_hp": (60, 92)}, ["DEBILITATE"]) is None
+    assert agent._untried({**b, "my_hp": (80, 168)}, ["DEBILITATE"]) is None
+
+
+def test_old_damage_and_max_level_names_are_dropped_from_the_state_file(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"owned": {"MAX LEVEL-": {}, "MAXLEVEL": {}, "Kingly": {"level": 20}},
+                                "damage": {"Mech": {"MGHTY BASH": [66, 14]}}, "totals": {"wins": 3}}))  # fmt: skip
+    state = State.load(path)
+    assert list(state.owned) == ["Kingly"] and state.damage == {} and state.totals == {"wins": 3}
+    state.hit("Mech", "MGHTY BASH", 66)
+    state.save()
+    assert State.load(path).damage == {"Mech": {"MGHTY BASH": [66]}}
+
+
 def test_ocr_spellings_of_one_ability_share_a_name():
     agent, _ = make_agent([], model="none")
     assert agent._ability("MIGHTY BASH") == agent._ability("MGHTY BASH") == "MIGHTY BASH"
