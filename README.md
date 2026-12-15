@@ -95,6 +95,8 @@ A refused click returns an error that starts with `Refused:`. The guard has no o
 
 ### Local agent (Ollama)
 
+To have Claude Code set it up and run it on another Mac, see [docs/run-on-another-mac.md](docs/run-on-another-mac.md).
+
 `screenbridge play` plays the game on your Mac without Claude, so it uses none of your Claude usage.
 
 - **Each step:** take a screenshot, read the text on it, name the screen (overworld, battle, capture card, win summary, train panel, ...), then act.
