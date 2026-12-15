@@ -9,6 +9,10 @@ My Miscrits (top bar) opens "Click and Drag to Change the Order of Your Party". 
 card dragged slowly (1.5 s; 300-700 ms does nothing) onto a team portrait replaces that
 slot, and Save (green, bottom right) keeps the change and closes the panel. The bench is
 sorted by level, highest first, 12 cards a page, with ▶/◀ to page it.
+
+What not to level (the user, 2026-12-14): a spare copy of a species owned at a higher
+level, or a lower form of a line whose later form is owned (Dark Quirk, with a Dark
+Subterhuge owned). The game shows no evolution lines, so those come in as skip names.
 """
 
 import math
@@ -43,19 +47,59 @@ class Card:
     options: frozenset[int] = frozenset()  # team cards: every level this read can mean
 
 
-def plan_swap(team: list[Card], bench: list[Card], margin: int = MARGIN) -> tuple[Card, int] | None:
+def named(name: str, names: tuple[str, ...] | list[str]) -> bool:
+    """name is one of names, case aside. The panel cuts long names short ("Dark Subterhu..."),
+    so a cut name matches any name it starts."""
+    full = name.casefold().strip()
+    for other in (n.casefold().strip() for n in names):
+        a, b = full.rstrip(".…"), other.rstrip(".…")
+        if a == b or (a != full and len(a) >= 6 and b.startswith(a)) or (b != other and len(b) >= 6 and a.startswith(b)):
+            return True
+    return False
+
+
+def note_best(best: dict[str, int], seen: list[Card]) -> None:
+    """Keep the highest level read for each name, to spot spare copies."""
+    for c in seen:
+        if c.level is not None:
+            best[c.name.casefold()] = max(c.level, best.get(c.name.casefold(), 0))
+
+
+def plan_keep(team: list[Card], bench: list[Card], keep: tuple[str, ...]) -> tuple[Card, int] | None:
+    """Put a kept miscrit back on the team: (bench card, slot index), or None. It takes the
+    first of slots 2-4 that holds no kept miscrit; slot 1 is the fighter and never changes."""
+    if len(team) != len(TEAM_DROP):  # a name not read would shift the slot numbers
+        return None
+    free = [i for i, c in enumerate(team) if i > 0 and not named(c.name, keep)]
+    missing = [k for k in keep if not any(named(c.name, (k,)) for c in team)]  # not a spare copy's
+    card = next((c for c in bench if named(c.name, missing)), None)
+    return (card, free[0]) if card and free else None
+
+
+def plan_swap(
+    team: list[Card], bench: list[Card], margin: int = MARGIN,
+    keep: tuple[str, ...] = (), skip: tuple[str, ...] = (), best: dict[str, int] | None = None,
+) -> tuple[Card, int] | None:  # fmt: skip
     """One swap toward the lowest levels: (bench card, team slot index), or None.
 
     The lowest-level bench card replaces the highest-level team member in slots 2-4, if it
-    is at least margin levels lower. Slot 1 is the fighter and never changes.
+    is at least margin levels lower. Slot 1 is the fighter and never changes, and kept
+    miscrits never leave. Unwanted miscrits (skip names, and spare copies: below the best
+    level in best, the team or this page) never come in, and go out first, margin or not.
     """
-    bench = [c for c in bench if c.level is not None]
-    slots = [(i, c) for i, c in enumerate(team) if i > 0 and c.level is not None]
+    best = dict(best or {})
+    note_best(best, team + bench)
+
+    def unwanted(c: Card) -> bool:
+        return named(c.name, skip) or c.level < best.get(c.name.casefold(), 0)
+
+    bench = [c for c in bench if c.level is not None and not unwanted(c)]
+    slots = [(i, c) for i, c in enumerate(team) if i > 0 and c.level is not None and not named(c.name, keep)]
     if not bench or not slots:
         return None
     low = min(reversed(bench), key=lambda c: c.level)  # ties: the last one, lowest in the sort
-    slot, high = max(slots, key=lambda s: s[1].level)
-    return (low, slot) if low.level <= high.level - margin else None
+    slot, high = max(slots, key=lambda s: (unwanted(s[1]), s[1].level))
+    return (low, slot) if unwanted(high) or low.level <= high.level - margin else None
 
 
 def level_from_xp(xp_max: int | None) -> int | None:
