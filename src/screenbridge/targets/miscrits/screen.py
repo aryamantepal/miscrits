@@ -242,6 +242,11 @@ TEAM_SIZE = 4
 _NOT_NAMES = ("xp", "filters", "ready", "choose", "my miscrits")
 
 
+# The level cap shows "MAX LEVEL" where the XP was. The OCR also reads it as MAXLEVEL,
+# MAXILEVEL, "MAX LEVEL-" and "MAX LEVELT", which all look like miscrit names.
+MAX_LEVEL_TEXT = re.compile(r"^\W*MAX.{0,2}LEVEL", re.I)
+
+
 @dataclass
 class Row:
     name: str | None  # None for an empty team slot ("Capture more Miscrits!")
@@ -258,7 +263,7 @@ def collection_rows(screen: Screen) -> list[Row]:
         low = text.lower()
         if low.startswith("capture more"):
             slots.append((ln, None))
-        elif re.match(_NAME, text) and not low.startswith(_NOT_NAMES):
+        elif re.match(_NAME, text) and not low.startswith(_NOT_NAMES) and not MAX_LEVEL_TEXT.match(text):
             slots.append((ln, text))
     slots.sort(key=lambda slot: slot[0].y)
     return [

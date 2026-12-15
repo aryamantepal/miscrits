@@ -1,6 +1,7 @@
 import pytest
 
 from conftest import load_screen
+from screenbridge.ocr import Line
 from screenbridge.targets.miscrits import team as T
 from screenbridge.targets.miscrits.team import Card, cards, last_page, level_from_xp, plan_swap, settled
 
@@ -99,3 +100,21 @@ def test_rotation_leaves_out_spare_copies_skip_names_and_kept_miscrits():
     low, slot = plan_swap(team, bench, keep=("Kingly",), best={"aebex": 7})
     assert (low.name, slot) == ("Nessy", 2)  # Dark Quirk 1 is a spare too; Flue 6 goes out
     assert plan_swap(team, bench, keep=("Kingly", "Flue", "Dark Quirk")) is None
+
+
+def test_a_kept_miscrit_at_the_level_cap_hands_its_slot_to_the_next_name():
+    team = [Card(n, 20, 100 * i, 300) for i, n in enumerate(["Afterburn", "Dark Subterhu...", "Kingly", "Pawthorne"])]
+    bench = [Card("Queenie", 25, 0, 500), Card("Wriggledon", 20, 100, 500)]
+    names = ("Dark Subterhuge", "Kingly", "Pawthorne", "Wriggledon", "Queenie")
+    assert T.waiting(team, names) == [] and T.plan_keep(team, bench, names) is None  # slots 2-4 are full
+    assert T.plan_keep(team, bench, names[1:]) == (bench[1], 1)  # Dark Subterhuge maxed: keep order, not level
+
+
+@pytest.mark.parametrize("text, y", [("MAXLEVEL", 378), ("MAX LEVEL", 386), ("MAXILEVEL", 386), ("-MAX LEVELT", 386)])
+def test_max_level_is_the_cap_not_a_name(text, y):
+    # boxes from runs/2026-12-14T2258Z-agent, steps 5 and 9
+    lines = [Line("Afterburn", 398, 342, 60, 12), Line(text, 386, y, 110, 14),
+             Line("Dark Subterhu...", 408, 444, 78, 10), Line(text, 412, y + 102, 84, 14)]  # fmt: skip
+    team, bench = cards(lines, 1354, 850)
+    assert [(c.name, c.level, c.maxed) for c in team] == [("Afterburn", 35, True)]
+    assert [(c.name, c.level, c.maxed) for c in bench] == [("Dark Subterhu...", 35, True)]

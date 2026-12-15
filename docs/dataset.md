@@ -35,7 +35,7 @@ Agent records can also have `scan`, `team`, `notified` and other fields from the
 
 - **Next action:** (frame or OCR `text`, `state`) → (`action`, `point`). Skip records with `refused`, and records where `next_state` equals `state` on a screen that should have changed: the click did nothing.
 - **What happens next:** (`state`, `action`) → `next_state`.
-- **Battle moves:** records with `decision`. Join them with the summary's `damage` to see what each move did.
+- **Battle moves:** records with `decision`. Join them with the summary's `damage` to see what each move did. `"by": "explore"` marks a move made to measure an ability, and `"knockout": true` marks damage cut short by the enemy's remaining HP.
 - **Screen names:** (frame) → `state`, for screens the patterns name. `tests/fixtures/screens/` has more.
 
 Hand-recorded steps are rare screens done right: the Questboard, team drags, relics, backing out of "destroy your current relic". Weigh them up.
