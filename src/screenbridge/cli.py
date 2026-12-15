@@ -107,7 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     )  # fmt: skip
     play.add_argument(
         "--skip", type=_names, default=(), metavar="NAMES",
-        help="comma-separated miscrits --rotate never swaps in, e.g. lower forms of lines you own evolved",
+        help="comma-separated miscrits --rotate never swaps in, besides spare copies and lower forms of ones you own evolved",
     )  # fmt: skip
     play.add_argument("--dry-run", action="store_true", help="read and decide, but send no input")
     play.add_argument("--run-dir", type=Path, help="log folder (default runs/<UTC time>-agent)")
