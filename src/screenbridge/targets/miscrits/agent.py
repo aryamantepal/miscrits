@@ -799,7 +799,7 @@ class Agent:
     def _clear_best(self, b: dict, abilities: list[str], menu: list[dict]) -> bool:
         """An ability has a good record on this enemy, so the best one is a lookup. Asking the
         model took about 4 s a turn, and it named the highest number all 147 times."""
-        if self.config.vision or any(m["id"] == "capture" for m in menu):
+        if not b["enemy"] or self.config.vision or any(m["id"] == "capture" for m in menu):
             return False
         return any((self.state.average(n, b["enemy"]) or 0) >= WEAK for n in abilities)
 
@@ -814,6 +814,8 @@ class Agent:
         else:
             return
         damage = move["hp_before"][0] - after
+        if damage:  # the fight moves on, so the same move again isn't a stuck loop
+            self.mem.repeat = ("", 0)
         hit = {"enemy": move["enemy"], "ability": move["ability"], "damage": damage}
         self.mem.damage.append(hit if after else {**hit, "knockout": True})
         if move["enemy"] and after:

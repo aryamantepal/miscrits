@@ -579,4 +579,17 @@ def test_the_model_is_not_asked_when_the_best_move_is_on_record():
     assert bridge.clicks == [center("battle_turn", "BRIMSTONE")]
     b = {"enemy": "Mech"}
     assert not agent._clear_best(b, ["BASTION"], [])  # nothing on record for it
+    assert not agent._clear_best({"enemy": None}, ["BRIMSTONE"], [])  # that average is over every enemy
     assert not agent._clear_best(b, ["BRIMSTONE"], [{"id": "capture"}])
+
+
+@pytest.mark.parametrize("hps, stuck", [([92 - 5 * i for i in range(8)], False), ([92] * 8, True)])
+def test_one_move_many_times_is_stuck_only_if_the_enemy_loses_no_hp(hps, stuck):
+    state = State()
+    state.hit("Mech", "MGHTY BASH", 63)
+    screens = [s for hp in hps for s in (at_full_hp(f"{hp}/92"), "battle_wait")]
+    agent, bridge = make_agent(screens, state=state, model="none", capture=False)
+    agent._untried = lambda *a: None
+    result = agent.run()
+    assert result["stopped"].startswith("no progress") is stuck
+    assert len(bridge.clicks) == (6 if stuck else 8)
