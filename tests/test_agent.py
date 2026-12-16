@@ -818,3 +818,33 @@ def test_input_dropped_for_a_pause_just_looks_again(monkeypatch):
     monkeypatch.setattr(bridge, "click", click)
     agent.run()
     assert len(bridge.clicks) == 1 and agent.mem.refused == 0
+
+
+def wild(chance, hp=(92, 92), enemy="Charix"):
+    return {"enemy": enemy, "enemy_hp": hp, "capture": object(), "capture_chance": chance, "my_hp": (190, 194)}
+
+
+def test_a_better_copy_of_an_owned_species_is_caught():
+    state = State(collection_read="2026-12-14T15:00:00+00:00")
+    state.saw("Charix", 12)
+    state.hit("Charix", "MIGHTY BASH", 60)
+    agent, _ = make_agent([], model="none", state=state)
+    agent._note_rating(wild(21))
+    assert agent.mem.prize is None and not agent._wanted(wild(21))
+    agent._note_rating(wild(17))
+    assert agent.mem.prize == "S+"
+    assert agent._hunt(wild(17), ["MIGHTY BASH"]) == "ability:MIGHTY BASH"  # weaken it first
+    assert agent._hunt(wild(70, (40, 92)), ["MIGHTY BASH"]) == "capture"  # a hit would knock it out
+    state.add_capture("Charix", "S+")
+    assert state.level("Charix") == 12  # the older copy's level stays
+    agent.mem.prize = None
+    agent._note_rating(wild(17))
+    assert agent.mem.prize is None  # nothing beats an S+
+
+
+def test_the_chance_is_only_a_rating_at_full_hp():
+    state = State(collection_read="2026-12-14T15:00:00+00:00")
+    state.saw("Mech", 12)
+    agent, _ = make_agent([], model="none", state=state)
+    agent._note_rating(wild(27, (60, 92), "Mech"))
+    assert agent.mem.prize is None and state.chances == {}
