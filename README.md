@@ -128,7 +128,8 @@ The agent stops when any of these happens:
 - it reaches the step limit (`--max-steps`, by default 60 per battle);
 - it loses a battle;
 - the paid capture-retry dialog opens;
-- it repeats the same click 6 times, or can't read about 25 screens in a row.
+- it repeats the same click 6 times, or can't read about 25 screens in a row;
+- it finds no search spot 20 times in a row.
 
 A popup it has no rule for gets 3 reads. Then, if it has exactly one plain button (Continue, Okay, OK, Close, Got it, Done), the agent presses it, and the paid-button guard checks that click too.
 

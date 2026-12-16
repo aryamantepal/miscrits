@@ -71,6 +71,8 @@ MAX_REFUSED = 12  # this many refused clicks in a row: the guard won't let play 
 KEEP_SWAPS = 6  # most swaps per run that put kept miscrits back, in case a drop doesn't take
 LEVEL_WAITS = 2  # reads to wait for a Level Up card's text to stop zooming in
 OPEN_WAIT_S = 3.0  # after opening a panel from the overworld, wait this long before trying again
+MAX_NO_SPOT = 20  # fruitless searches in a row: something covers the map, or the player is stuck
+NO_TRAIN_TRIES = 3
 SPOT_TRIES = 10  # candidates hovered per search attempt
 STEPS_PER_BATTLE = 60  # the default step limit; a battle took about 20 steps in the logs
 UNKNOWN_DISMISS_AFTER = 3  # unread screens in a row before trying their one plain button
@@ -142,6 +144,8 @@ class Memory:
     repeat_at: float = 0.0
     lost_at: float = 0.0
     train_check: bool = False
+    train_at: float | None = None  # when the map first showed without a readable Train button
+    no_train: int = 0
     last_move: dict | None = None
     damage: list[dict] = field(default_factory=list)
     tried: set = field(default_factory=set)  # (enemy, ability) measured or attempted this run
@@ -149,6 +153,7 @@ class Memory:
     abilities: list[str] = field(default_factory=list)
     cold: list[tuple[float, float]] = field(default_factory=list)
     search: tuple[float, float, float] | None = None
+    no_spot: int = 0  # searches in a row that found nothing
     moved_at: float | None = None  # when the last battle move was clicked
     turn_passed: bool = True  # the screen left "It's your turn!" since that click
     idle: int = 0
@@ -448,6 +453,10 @@ class Agent:
     def on_spawn_list(self, screen: S.Screen, shot: Capture) -> None:
         self._dismiss(screen, r"^close$", "Close")
 
+    def on_daily_rewards(self, screen: S.Screen, shot: Capture) -> None:
+        self.mem.opened_at = None
+        self.click(*screen.at(*S.DAILY_REWARDS_CLOSE), "close Daily Rewards")
+
     def on_chapter_complete(self, screen: S.Screen, shot: Capture) -> None:
         self._dismiss(screen, r"^continue$", "Continue")
 
@@ -714,11 +723,21 @@ class Agent:
         if mem.train_check:
             button = screen.find(r"^train$", (0.3, 0.0, 0.6, 0.1))
             if button:
+                mem.train_at, mem.no_train = None, 0
                 self.click_line(button, "Train")
                 if self.config.dry_run:  # the panel won't open: don't ask again every step
                     mem.train_check = False
                 return
-            mem.train_check = False
+            # The map shows up before its top bar does. Giving up on the first look skipped 14
+            # trainings in one run (hunt-6, 2026-12-15).
+            if mem.train_at is None:
+                mem.train_at = self.clock()
+            if self.clock() - mem.train_at < OPEN_WAIT_S:
+                self.wait("no Train button read yet")
+                return
+            mem.train_at, mem.no_train = None, mem.no_train + 1
+            if mem.no_train >= NO_TRAIN_TRIES:  # don't hang on it; the next win asks again
+                mem.train_check, mem.no_train = False, 0
         if self._budget_spent():  # no rotating or claiming after the last battle
             return
         if mem.opened_at is not None and self.clock() - mem.opened_at < OPEN_WAIT_S:
@@ -1079,17 +1098,26 @@ class Agent:
             hovered.append([round(x), round(y)])
             if self.config.dry_run:
                 continue
-            self.bridge.move(x, y)
+            try:
+                self.bridge.move(x, y)
+            except BridgeError as exc:  # something lies over that point: try the next one
+                self.entry["refused"] = str(exc)
+                continue
             self.sleep(HOVER_S)
             after = self.bridge.screenshot()
             tips = [ln for ln in self.read(after.png) if "search for miscrit" in ln.text.lower()]
             if any(abs(t.center[0] - x) < 200 and abs(t.center[1] - y) < 120 for t in tips):
                 self.entry["hovered"] = hovered
+                self.mem.no_spot = 0
                 if self.click(x, y, "search spot"):
                     self.mem.search = (x, y, self.clock())
                 return
         self.entry["hovered"] = hovered
         self.mem.cold = []  # the view is about to change
+        self.mem.no_spot += 1
+        if self.mem.no_spot >= MAX_NO_SPOT:
+            self.mem.stop = f"stuck: no search spot found {MAX_NO_SPOT} times in a row"
+            return
         key = random.choice("wasd")
         self.entry.update(action=f"explore: {key} x6", why="no search spot found nearby")
         if not self.config.dry_run:
