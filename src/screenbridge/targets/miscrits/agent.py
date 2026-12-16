@@ -142,6 +142,8 @@ class Memory:
     unknown: int = 0  # unread screens in a row
     in_battle: bool = False
     capture_used: bool = False
+    prize: str | None = None  # the S or S+ rating of this battle's enemy, if it beats the owned copy
+    card_noted: bool = False  # this battle's Captured! card is already counted
     idle_at: float = 0.0  # when the current row of idle, refused, repeated or lost steps began
     refused_at: float = 0.0
     repeat_at: float = 0.0
@@ -475,7 +477,8 @@ class Agent:
 
     def on_captured(self, screen: S.Screen, shot: Capture) -> None:
         name = S.captured_name(screen)
-        if name and name not in self.mem.captured:
+        if name and not self.mem.card_noted:  # the card stays up for a few looks
+            self.mem.card_noted = True
             rating = S.captured_rating(screen)
             self.mem.captured.append(name)
             self.state.add_capture(name, rating)
@@ -695,6 +698,7 @@ class Agent:
         b = S.battle(screen)
         self._note_hp(b)
         self._record_damage(b)
+        self._note_rating(b)
         # The 4th ability can sit where the overworld has Get Miscrits. The guard refuses it
         # there, so leave it off the menu instead of asking again and again.
         abilities = {
@@ -719,7 +723,7 @@ class Agent:
             menu.append({"id": "capture", "does": "free capture attempt: any attack would knock it out"})
         untried = None if hunt or any(m["id"] == "capture" for m in menu) else self._untried(b, list(abilities)) or self._fresh(b, list(abilities))
         if hunt:
-            choice, reason, source = hunt, "a species we don't own: catch it before it faints", "rules"
+            choice, reason, source = hunt, f"looks like an {mem.prize}: catch it" if mem.prize else "a species we don't own: catch it before it faints", "rules"
         elif untried:
             choice, reason, source = f"ability:{untried}", "no damage record yet: measure it", "explore"
         elif self._clear_best(b, list(abilities), menu):
@@ -958,13 +962,24 @@ class Agent:
             and b["enemy"]
             and b["capture"] is not None
             and not self.mem.capture_used
-            and b["enemy"] not in self.mem.captured
-            and not self.state.owns(b["enemy"])
+            and (self.mem.prize or b["enemy"] not in self.mem.captured and not self.state.owns(b["enemy"]))
             and self.state.collection_read is not None  # else a "new" species may be owned
         )
 
+    def _note_rating(self, b: dict) -> None:
+        """At full HP the capture chance gives the rating away."""
+        hp, name, chance = b["enemy_hp"], b["enemy"], b["capture_chance"]
+        if not name or not hp or hp[0] != hp[1] or not chance or self.mem.prize:
+            return
+        rating = self.state.wild_rating(name, chance)
+        if rating:
+            self.entry["wild_rating"] = rating
+        if self.state.upgrade(name, rating):
+            self.mem.prize = rating
+            self.say(f"     {name} looks like an {rating} ({chance}% at full HP): catching it")
+
     def _hunt(self, b: dict, abilities: list[str]) -> str | None:
-        """What to do on a species we don't own: capture once the chance is good; until then the
+        """What to do on a species we don't own, or a better copy of one: capture once the chance is good; until then the
         hardest hit it will survive; if every hit would knock it out, capture at any chance, as
         it is free. A level 35 fighter knocked out 50 HP rares in one hit, so nothing was caught."""
         if not self._wanted(b):
@@ -993,6 +1008,7 @@ class Agent:
                 self.mem.no_heal = True
         self.mem.in_battle = True
         self.mem.capture_used = False
+        self.mem.prize, self.mem.card_noted = None, False
         self.mem.last_move = None
         self.mem.search = None
         self.mem.cold = []

@@ -7,6 +7,8 @@
   captures nothing until collection_read says a scan reached the end of the list.
 - damage: what each ability did to each enemy species, the last DAMAGE_KEEP hits. Files
   from before DAMAGE_RULES 2 counted knockouts as full hits, so their damage is dropped.
+- chances: the lowest capture chance read at full HP for each species. It gives the rarity
+  away, and with it the rating a wild miscrit has (see rating_from_chance).
 - quests: daily quests the game reported as completed.
 - totals: runs, battles, wins, captures and trainings over all runs.
 
@@ -32,12 +34,27 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+# The capture chance at full HP of an S+, for a common, a rare and an epic; an S is one more.
+# From players (steamcommunity.com/app/3628960/discussions/0/592899368055507530/). 414 reads
+# in our logs fit: no common was under 27, no rare under 17. Exotics and up show about 1%.
+TOP_CHANCES = (27, 17, 7)
+RATINGS = ("S+", "S")  # best first; the only two worth a second copy
+
+
+def rating_from_chance(chance: int, lowest: int) -> str | None:
+    """"S+" or "S" for a wild miscrit at full HP, else None. lowest is the species' lowest
+    chance so far: 27% is an S+ for a common, but a poor rare."""
+    top = next((t for t in TOP_CHANCES if min(chance, lowest) >= t), None)
+    return RATINGS[chance - top] if top is not None and chance - top < len(RATINGS) else None
+
+
 @dataclass
 class State:
     owned: dict[str, dict] = field(default_factory=dict)
     captured: list[dict] = field(default_factory=list)
     damage: dict[str, dict[str, list[int]]] = field(default_factory=dict)
     damage_rules: int = DAMAGE_RULES
+    chances: dict[str, int] = field(default_factory=dict)
     quests: list[dict] = field(default_factory=list)
     totals: dict[str, int] = field(default_factory=dict)
     collection_read: str | None = None  # when a scan last reached the end of the list
@@ -92,7 +109,19 @@ class State:
 
     def add_capture(self, name: str, rating: str | None) -> None:
         self.captured.append({"name": name, "rating": rating, "time": _now()})
-        self.saw(name, level=1, team=None)
+        self.saw(name, level=None if self.level(name) else 1, team=None)  # a second copy: keep the level
+
+    def wild_rating(self, name: str, chance: int) -> str | None:
+        """Note the capture chance read at full HP, and give the rating it stands for."""
+        lowest = self.chances[name] = min(chance, self.chances.get(name, chance))
+        return rating_from_chance(chance, lowest)
+
+    def upgrade(self, name: str, rating: str | None) -> bool:
+        """Is this rating better than every copy whose rating is known? The collection screens
+        don't show ratings, so only captures count; with none known, one S or S+ is worth it."""
+        known = [RATINGS.index(c["rating"]) if c["rating"] in RATINGS else len(RATINGS)
+                 for c in self.captured if c["name"].casefold() == name.casefold() and c["rating"]]  # fmt: skip
+        return rating in RATINGS and all(RATINGS.index(rating) < k for k in known)
 
     # -- battle -------------------------------------------------------------------------
 
