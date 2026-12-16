@@ -135,7 +135,9 @@ A popup it has no rule for gets 3 reads. Then, if it has exactly one plain butto
 
 Each step goes to `steps.jsonl`, with a half-size JPEG of the screen. The player name on battle summaries is blacked out and left out of the text.
 
-The game has to be in front when the agent starts. macOS can refuse to switch Spaces for a background process while you're using another app. While it plays, it uses the real mouse and keyboard, so leave the Mac alone.
+The game has to be in front when the agent starts. macOS can refuse to switch Spaces for a background process while you're using another app. While it plays, it uses the real mouse and keyboard.
+
+To stop it, use the small **Pause** / **Stop** panel at the bottom left of the screen. Leaving the game pauses it too: it won't pull the game back until you press Resume. If you move the mouse, it waits until the mouse has been still for 3 seconds.
 
 ### Progress messages
 
