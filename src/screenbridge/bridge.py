@@ -7,6 +7,7 @@ from typing import Any
 
 from . import events, permissions
 from .capture import Capture, capture
+from .control import HeldUp, Hold
 from .errors import BridgeError
 from .coords import image_scale, to_screen
 from .keys import parse_sequence
@@ -36,6 +37,7 @@ class Bridge:
         self.window_name = window_name
         self.by: MatchBy = by
         self.guard = guard
+        self.hold: Hold | None = None  # set while the bot plays: see control.py
 
     def _guard(self, window: Window, *points: tuple[float, float]) -> None:
         if self.guard is None:
@@ -49,10 +51,14 @@ class Bridge:
 
     def screenshot(self) -> Capture:
         permissions.require_screen_recording()
+        if self.hold:
+            self.hold.wait()
         return capture(self.window())
 
     def _prepare(self) -> Window:
         permissions.require_accessibility()
+        if self.hold and self.hold.wait():
+            raise HeldUp("somebody paused the bot or used the mouse, so this input was dropped")
         return self.window()
 
     def _record(self, action: str, window: Window, **fields: Any) -> dict[str, Any]:

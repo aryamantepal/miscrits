@@ -792,3 +792,21 @@ def test_a_top_bar_that_never_reads_does_not_hang_the_run(monkeypatch):
     monkeypatch.setattr(agent, "_spots", lambda png, player: [])
     agent.run()
     assert not agent.mem.train_check
+
+
+
+def test_input_dropped_for_a_pause_just_looks_again(monkeypatch):
+    from screenbridge.control import HeldUp
+
+    agent, bridge = make_agent(["spawn_list", "spawn_list"], model="none")
+    real, calls = bridge.click, []
+
+    def click(x, y):
+        calls.append((x, y))
+        if len(calls) == 1:
+            raise HeldUp("paused")
+        return real(x, y)
+
+    monkeypatch.setattr(bridge, "click", click)
+    agent.run()
+    assert len(bridge.clicks) == 1 and agent.mem.refused == 0

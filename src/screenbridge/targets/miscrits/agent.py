@@ -15,6 +15,7 @@ import difflib
 import json
 import os
 import random
+import signal
 import re
 import subprocess
 import time
@@ -31,6 +32,8 @@ from PIL import Image
 from ... import ollama
 from ...bridge import Bridge
 from ...capture import Capture
+from ... import control
+from ...control import HeldUp
 from ...errors import BridgeError
 from ...notify import Notifier
 from ...ocr import Line, recognize
@@ -232,7 +235,7 @@ class Agent:
         try:
             self._loop()
         except KeyboardInterrupt:
-            self.mem.stop = "interrupted"
+            self.mem.stop = "stopped by you"
         except BridgeError as exc:  # the window went away, or permissions were revoked
             self.mem.stop = f"error: {exc}"
         except Exception as exc:
@@ -263,7 +266,13 @@ class Agent:
             if self.mem.idle == 1:
                 self.mem.idle_at = self.clock()
             self.mem.unknown = self.mem.unknown + 1 if screen.state == "unknown" else 0
-            getattr(self, f"on_{screen.state}")(screen, shot)
+            try:
+                getattr(self, f"on_{screen.state}")(screen, shot)
+            except HeldUp as exc:  # look again: the screen may have changed meanwhile
+                self.entry = {"action": "wait", "why": str(exc)}
+                self.mem.idle = self.mem.refused = self.mem.lost = 0
+                self.mem.repeat = (None, 0)
+                self.mem.search = None
             self.log.write(step, shot, screen, {"actor": "agent", **self.entry})
             self.say(f"{step:4d} {screen.state:12s} {self.entry.get('action', 'wait')}")
             if self.mem.idle > MAX_IDLE and self.clock() - self.mem.idle_at >= IDLE_S:
@@ -355,6 +364,8 @@ class Agent:
         try:
             self.bridge.click(x, y)
             return True
+        except HeldUp:
+            raise
         except BridgeError as exc:  # the guard refused, or another app is on top
             self.entry["refused"] = str(exc)
             self.say(f"     refused: {exc}")
@@ -367,6 +378,8 @@ class Agent:
         try:
             self.bridge.drag(*start, *end, duration_ms=ms)
             return True
+        except HeldUp:
+            raise
         except BridgeError as exc:
             self.entry["refused"] = str(exc)
             self.say(f"     refused: {exc}")
@@ -1100,6 +1113,8 @@ class Agent:
                 continue
             try:
                 self.bridge.move(x, y)
+            except HeldUp:
+                raise
             except BridgeError as exc:  # something lies over that point: try the next one
                 self.entry["refused"] = str(exc)
                 continue
@@ -1154,5 +1169,12 @@ def play(bridge: Bridge, config: Config) -> dict[str, Any]:
     if config.heal_at:
         atlas = travel.Atlas(grown=config.state_path.parent / "atlas" if config.state_path else None)
     agent = Agent(bridge, config, notify=notifier.send if config.notify else None, atlas=atlas)
-    with keep_awake(not config.dry_run):
+    if config.dry_run:
         return agent.run()
+    bridge.hold, panel = control.start(bridge.window_name)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)  # end tidily: save, then stop
+    try:
+        with keep_awake():
+            return agent.run()
+    finally:
+        panel.terminate()

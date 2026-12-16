@@ -39,7 +39,17 @@ def _button(name: str) -> tuple[int, int, int, int]:
     return _BUTTONS[name]
 
 
+last_point: Point | None = None  # where this process last put the cursor
+
+
+def cursor() -> Point:
+    at = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+    return (at.x, at.y)
+
+
 def _post_mouse(kind: int, point: Point, button: int, click_state: int = 0) -> None:
+    global last_point
+    last_point = point
     event = Quartz.CGEventCreateMouseEvent(None, kind, point, button)
     if click_state:
         Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, click_state)
