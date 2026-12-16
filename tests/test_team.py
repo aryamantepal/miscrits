@@ -138,3 +138,9 @@ def test_max_level_is_the_cap_not_a_name(text, y):
     team, bench = cards(lines, 1354, 850)
     assert [(c.name, c.level, c.maxed) for c in team] == [("Afterburn", 35, True)]
     assert [(c.name, c.level, c.maxed) for c in bench] == [("Dark Subterhu...", 35, True)]
+
+
+def test_a_long_name_with_one_misread_letter_still_matches():
+    assert T.named("Bllghted Dandylion", ("Blighted Dandylion",))
+    assert not T.named("Dark Squibee", ("Dark Sparkupine", "Squibee", "Dark Quirk"))
+    assert not T.named("Blighted Flue", ("Blighted Flowerpiller", "Blighted Dandylion"))

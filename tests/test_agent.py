@@ -1,3 +1,4 @@
+import itertools
 import json
 
 import pytest
@@ -12,6 +13,11 @@ from screenbridge.targets.miscrits import screen as S
 from screenbridge.targets.miscrits.agent import Agent, Config
 from screenbridge.targets.miscrits.runlog import RunLog
 from screenbridge.targets.miscrits.state import State
+
+
+def ticking(step=100):
+    """A clock on which each look is step seconds after the last."""
+    return itertools.count(0, step).__next__
 
 
 class FakeBridge:
@@ -72,13 +78,13 @@ def test_battle_move_comes_from_the_model_menu():
 
     def ask(model, system, user, schema, images=None):
         asked.update(user=json.loads(user), schema=schema)
-        return {"action": "capture", "reason": "new species"}
+        return {"action": "ability:BRIMSTONE", "reason": "try it"}
 
     agent, bridge = make_agent(["battle_turn"], ask=ask)
+    agent.mem.captured = ["Mech"]
     agent.run()
-    assert bridge.clicks == [center("battle_turn", "Capture!")]
-    assert agent.mem.capture_used
-    assert "capture" in asked["schema"]["properties"]["action"]["enum"]
+    assert bridge.clicks == [center("battle_turn", "BRIMSTONE")]
+    assert "capture" not in asked["schema"]["properties"]["action"]["enum"]
     assert asked["user"]["state"]["enemy"] == "Mech"
 
 
@@ -111,7 +117,7 @@ def test_the_new_ability_card_over_the_panel_is_dismissed():
 
 
 def test_the_same_action_over_and_over_stops_the_agent():
-    agent, bridge = make_agent(["quest"] * 8, model="none")
+    agent, bridge = make_agent(["quest"] * 8, model="none", clock=ticking())
     result = agent.run()
     assert result["stopped"].startswith("no progress") and len(bridge.clicks) == 6
 
@@ -498,7 +504,7 @@ def test_a_ready_row_is_clicked_clear_of_the_flickering_xp_label():
 
 
 def test_refused_clicks_are_not_repeats_but_have_their_own_limit():
-    agent, _ = make_agent(["quest"] * 14, model="none", refuse=True, max_steps=14)
+    agent, _ = make_agent(["quest"] * 14, model="none", refuse=True, max_steps=14, clock=ticking())
     result = agent.run()
     assert result["stopped"].startswith("refused 12 times in a row")
 
@@ -576,6 +582,7 @@ def test_the_model_is_not_asked_when_the_best_move_is_on_record():
         state.hit("Mech", ability, damage)
     agent, bridge = make_agent(["battle_turn"], state=state, capture=False)  # asking fails the test
     agent._untried = lambda *a: None
+    agent._fresh = lambda *a: None
     agent.run()
     assert bridge.clicks == [center("battle_turn", "BRIMSTONE")]
     b = {"enemy": "Mech"}
@@ -589,8 +596,9 @@ def test_one_move_many_times_is_stuck_only_if_the_enemy_loses_no_hp(hps, stuck):
     state = State()
     state.hit("Mech", "MGHTY BASH", 63)
     screens = [s for hp in hps for s in (at_full_hp(f"{hp}/92"), "battle_wait")]
-    agent, bridge = make_agent(screens, state=state, model="none", capture=False)
+    agent, bridge = make_agent(screens, state=state, model="none", capture=False, clock=ticking())
     agent._untried = lambda *a: None
+    agent._fresh = lambda *a: None
     result = agent.run()
     assert result["stopped"].startswith("no progress") is stuck
     assert len(bridge.clicks) == (6 if stuck else 8)
@@ -659,3 +667,90 @@ def test_the_rank_up_card_is_dismissed_and_the_guard_allows_it():
     agent, bridge = make_agent([lines], model="none", keep=("Kingly",))
     agent.run()
     assert bridge.clicks == [(677, 575)]
+
+
+def test_a_move_that_does_nothing_gives_way_to_an_unmeasured_one():
+    # As read on 2026-12-15: Wriggledon came in for a fainted Afterburn and used SACRED
+    # (Stones, a stat move) until the run stopped.
+    lines = [
+        Line("Wriggledon", 360, 34, 62, 10), Line("110/158", 440, 56, 44, 12), Line("Nessy", 914, 34, 32, 10),
+        Line("60/127", 996, 56, 40, 10), Line("Abilities", 324, 726, 74, 19), Line("Items", 480, 726, 52, 19),
+        Line("It's your turn!", 650, 724, 84, 12), Line("SACRED", 370, 778, 74, 18), Line("WALLOP", 756, 786, 78, 18),
+    ]  # fmt: skip
+    state = State(collection_read="2026-12-14T15:00:00+00:00")
+    state.hit("Nessy", "SACRED", 0)
+    agent, bridge = make_agent([lines], model="none", state=state)
+    agent.run()
+    assert bridge.clicks == [(795, 795)]
+
+
+@pytest.mark.parametrize(("hp", "wanted"), [
+    ("92/92", "ability:MGHTY BASH"),  # it survives a hit of 52
+    ("49/92", "capture"),  # it wouldn't: use the free attempt, whatever the chance
+])  # fmt: skip
+def test_a_new_species_is_caught_before_it_is_knocked_out(hp, wanted):
+    state = State(collection_read="earlier")
+    state.hit("Mech", "MGHTY BASH", 52)
+    agent, _ = make_agent([at_full_hp(hp)], state=state, model="none", capture_at=101)
+    agent.run()
+    assert agent.entry["decision"]["choice"] == wanted
+    assert agent.mem.capture_used == (wanted == "capture")
+
+
+def test_the_free_capture_is_tried_once_and_never_on_an_owned_species():
+    state = State(collection_read="earlier")
+    state.hit("Mech", "MGHTY BASH", 52)
+    b = {"enemy": "Mech", "enemy_hp": None, "my_hp": (168, 168), "capture": object(), "capture_chance": 21}
+    agent, _ = make_agent([], state=state)
+    assert agent._hunt(b, ["MGHTY BASH"]) == "capture"  # HP unread: don't risk a hit
+    agent.mem.capture_used = True  # a second click would open the paid retry
+    assert agent._hunt(b, ["MGHTY BASH"]) is None
+    agent.mem.capture_used = False
+    state.saw("Mech")
+    assert agent._hunt(b, ["MGHTY BASH"]) is None
+
+
+def test_a_good_capture_chance_is_taken_without_asking_the_model():
+    agent, bridge = make_agent(["battle_turn"])  # asking fails the test
+    agent.run()
+    assert bridge.clicks == [center("battle_turn", "Capture!")]
+    assert agent.mem.capture_used
+
+
+def test_a_fast_row_of_refusals_is_given_time():
+    agent, _ = make_agent(["quest"] * 14, model="none", refuse=True, max_steps=14, clock=ticking(0.1))
+    assert agent.run()["stopped"].startswith("reached the step limit")
+
+
+def test_an_enemy_that_heals_does_not_spoil_the_damage_record():
+    # runs/hunt-1: Nessy's -50s made MIGHTY BASH (about 40) look worse than BRIMSTONE (10).
+    state = State(damage={"Nessy": {"MIGHTY BASH": [-51, 52, -46, 32], "BRIMSTONE": [10]}})
+    assert state.average("MIGHTY BASH", "Nessy") == 42
+    agent, _ = make_agent([], state=state)
+    agent.mem.last_move = {"enemy": "Nessy", "ability": "MIGHTY BASH", "hp_before": (60, 127)}
+    agent._record_damage({"enemy": "Nessy", "enemy_hp": (110, 127)})
+    assert state.damage["Nessy"]["MIGHTY BASH"] == [-51, 52, -46, 32] and agent.mem.last_move is None
+
+
+def test_hurt_with_no_known_way_to_the_healer_plays_on_until_a_loss():
+    class Nowhere:
+        def locate(self, png):
+            return None
+
+    def look(agent, times=12):
+        agent.mem.hurt = True
+        return [agent._travel(blank_capture()) for _ in range(times)]
+
+    agent, _ = make_agent([], clock=ticking())
+    agent.atlas = Nowhere()
+    assert False in look(agent) and agent.mem.stop is None
+    agent.mem.losses = 1
+    look(agent)
+    assert agent.mem.stop.startswith("hurt, and lost")
+
+
+def test_a_kept_miscrit_is_still_kept_after_it_evolves():
+    agent, _ = make_agent([], keep=("Terrapig", "Blighted Dandylion"))
+    assert agent._keep() == ("Terrapig", "Coraswing", "Blighted Dandylion", "Blighted Pawthorne", "Blighted Bloomane")
+    agent.mem.maxed = {"Coraswing"}
+    assert "Coraswing" not in agent._keep()

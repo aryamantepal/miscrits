@@ -34,6 +34,7 @@ _STATES = [
     # The map icon's list of what spawns in this area today: a popup over the overworld.
     ("spawn_list", [r"can be found today"]),
     ("questboard", [r"story quest"]),
+    ("healer", [r"^miscrit healer$"]),  # his dialog, in the chapel
     ("team_panel", [r"change the order of your party"]),
     ("train_panel", [r"choose a miscrit to train"]),
     ("battle_turn", [r"it'?s your turn", r"^abilities$"]),
@@ -75,7 +76,9 @@ class Screen:
 def classify(lines: list[Line], width: int, height: int) -> Screen:
     texts = [ln.text.strip() for ln in lines]
     for state, patterns in _STATES:
-        if all(any(re.search(p, t, re.IGNORECASE) for t in texts) for p in patterns):
+        # The OCR drops spaces now and then ("It's yourturn!"), so every space is optional.
+        loose = [p.replace(" ", r"\s*") for p in patterns]
+        if all(any(re.search(p, t, re.IGNORECASE) for t in texts) for p in loose):
             return Screen(state, lines, width, height)
     if len(lines) < 3 or any(re.search(r"creatures|miscrits®", t, re.IGNORECASE) for t in texts):
         return Screen("loading", lines, width, height)

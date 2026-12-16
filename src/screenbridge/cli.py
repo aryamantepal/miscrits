@@ -106,6 +106,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="comma-separated miscrits to put back on the team (slots 2-4) and never swap out",
     )  # fmt: skip
     play.add_argument(
+        "--heal-at", type=int, default=0, metavar="PERCENT",
+        help="walk to the Miscrit Healer (10 Virtue) when the fighter is under this much HP or faints; start "
+        "near Miscrian Forest's entrance (0, the default: never)",
+    )  # fmt: skip
+    play.add_argument(
         "--skip", type=_names, default=(), metavar="NAMES",
         help="comma-separated miscrits --rotate never swaps in, besides spare copies and lower forms of ones you own evolved",
     )  # fmt: skip
@@ -199,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
                     model=args.model, vision=args.vision, battles=args.battles if args.battles is not None else 0 if args.minutes else 3, minutes=args.minutes,
                     max_steps=args.max_steps, capture=not args.no_capture, capture_at=args.capture_at,
                     scan=not args.no_scan, rotate=args.rotate, keep=args.keep, skip=args.skip,
-                    claim=not args.no_claim, dry_run=args.dry_run,
+                    claim=not args.no_claim, heal_at=args.heal_at, dry_run=args.dry_run,
                     run_dir=args.run_dir or default_run_dir(),
                     state_path=state, notify=args.notify, notify_every=args.notify_every,
                 )  # fmt: skip

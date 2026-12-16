@@ -112,7 +112,8 @@ class State:
     def average(self, ability: str, enemy: str | None = None) -> float | None:
         """Mean damage of ability against enemy, or against every enemy when enemy is None."""
         tables = [self.damage.get(enemy, {})] if enemy else list(self.damage.values())
-        hits = [d for table in tables for d in table.get(ability, [])]
+        # Below 0, the enemy healed or its HP was misread: that says nothing about the ability.
+        hits = [d for table in tables for d in table.get(ability, []) if d >= 0]
         return round(sum(hits) / len(hits), 1) if hits else None
 
     # -- the rest -----------------------------------------------------------------------

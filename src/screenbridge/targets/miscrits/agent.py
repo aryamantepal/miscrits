@@ -15,6 +15,7 @@ import difflib
 import json
 import os
 import random
+import re
 import subprocess
 import time
 from collections.abc import Callable, Iterator
@@ -36,6 +37,7 @@ from ...ocr import Line, recognize
 from . import screen as S
 from . import spots
 from . import team as T
+from . import travel
 from .guard import BUTTON_MARGIN, in_no_click_zone
 from .runlog import RunLog
 from .state import State
@@ -51,18 +53,25 @@ Goals:
   damage_vs_any when this enemy has no record (null).
 """
 
-SETTLE_S = 1.0  # after an action, before the next screenshot
+SETTLE_S = 0.6  # after an action, before the next screenshot
+WAIT_S = 0.3  # after a step that only waited
 HOVER_S = 0.45  # for the search tooltip to appear
-SEARCH_TIMEOUT_S = 6.0  # a search spot that starts no battle by then is on cooldown
+SEARCH_TIMEOUT_S = 8.0  # a search spot that starts no battle by then is on cooldown
 TURN_TIMEOUT_S = 8.0  # wait this long for a clicked move to play out
 MAX_IDLE = 25  # consecutive unknown or loading screens before giving up
+# The limits on how often something may happen in a row also need it to have gone on for this
+# long: a step takes about 1 s, and the game itself can load or animate for longer.
+IDLE_S, LOST_S, REPEAT_S, REFUSED_S = 120.0, 40.0, 20.0, 60.0
+MAX_LOSSES = 2  # in one run, even with a healer
+MAX_LOST = 8  # reads in a row with no known view during a healing trip
 MAX_REPEAT = 6  # the same action on the same screen this many times in a row: stuck
+MARGIN = 1.25  # a hit can do this much more than its average
 WEAK = 15  # an ability averaging under this everywhere isn't worth measuring per enemy
 MAX_REFUSED = 12  # this many refused clicks in a row: the guard won't let play go on
 KEEP_SWAPS = 6  # most swaps per run that put kept miscrits back, in case a drop doesn't take
 LEVEL_WAITS = 2  # reads to wait for a Level Up card's text to stop zooming in
 OPEN_WAIT_S = 3.0  # after opening a panel from the overworld, wait this long before trying again
-SPOT_TRIES = 6  # candidates hovered per search attempt
+SPOT_TRIES = 10  # candidates hovered per search attempt
 STEPS_PER_BATTLE = 60  # the default step limit; a battle took about 20 steps in the logs
 UNKNOWN_DISMISS_AFTER = 3  # unread screens in a row before trying their one plain button
 DISMISS = r"^(continue|okay|ok|close|got it|done)!?$"
@@ -77,6 +86,7 @@ class Config:
     vision: bool = False
     battles: int = 3  # 0: no limit
     minutes: float | None = None  # stop at the first overworld screen after this long
+    heal_at: int = 0  # go to the healer when the fighter is under this percent of its HP; 0: never
     max_steps: int | None = None  # None: STEPS_PER_BATTLE per battle, or none if battles is 0
     capture: bool = True
     capture_at: int = 80
@@ -127,6 +137,10 @@ class Memory:
     unknown: int = 0  # unread screens in a row
     in_battle: bool = False
     capture_used: bool = False
+    idle_at: float = 0.0  # when the current row of idle, refused, repeated or lost steps began
+    refused_at: float = 0.0
+    repeat_at: float = 0.0
+    lost_at: float = 0.0
     train_check: bool = False
     last_move: dict | None = None
     damage: list[dict] = field(default_factory=list)
@@ -142,6 +156,18 @@ class Memory:
     refused: int = 0  # refused clicks in a row
     train_clicked: bool = False
     stop: str | None = None
+    fighter: str | None = None  # who opens the battles
+    hp: tuple[int, int] | None = None  # the fighter's, as last read
+    hurt: bool = False  # go and heal before the next battle
+    trip: str | None = None  # "to heal" or "back", while away from the search spots
+    trip_home: tuple[int, int] | None = None  # the forest position to come back to
+    here: Any = None  # travel.Where at the last overworld read
+    lost: int = 0  # reads in a row that matched no known view, during a trip
+    heal_clicked: bool = False
+    heals: int = 0
+    losses: int = 0
+    no_heal: bool = False  # it didn't: stop after this battle
+    check_heal: bool = False  # the next battle must show a healed fighter
 
 
 def menu_schema(ids: list[str]) -> dict:
@@ -178,6 +204,7 @@ class Agent:
         say: Callable[[str], None] = print,
         state: State | None = None,
         notify: Callable[[str, str, Path | None], list[str]] | None = None,
+        atlas: travel.Atlas | None = None,
     ):
         self.bridge = bridge
         self.config = config
@@ -188,6 +215,7 @@ class Agent:
         self.say = say
         self.state = state if state is not None else State.load(config.state_path)
         self._notify = notify
+        self.atlas = atlas
         self.mem = Memory()
         self.log = RunLog(config.run_dir)
         self.entry: dict = {}
@@ -227,23 +255,25 @@ class Agent:
             shot = self.bridge.screenshot()
             screen = S.classify(self.read(shot.png), shot.width, shot.height)
             self.mem.idle = self.mem.idle + 1 if screen.state in ("unknown", "loading") else 0
+            if self.mem.idle == 1:
+                self.mem.idle_at = self.clock()
             self.mem.unknown = self.mem.unknown + 1 if screen.state == "unknown" else 0
             getattr(self, f"on_{screen.state}")(screen, shot)
             self.log.write(step, shot, screen, {"actor": "agent", **self.entry})
             self.say(f"{step:4d} {screen.state:12s} {self.entry.get('action', 'wait')}")
-            if self.mem.idle > MAX_IDLE:
-                self.mem.stop = f"stuck: {MAX_IDLE} screens in a row it could not read"
+            if self.mem.idle > MAX_IDLE and self.clock() - self.mem.idle_at >= IDLE_S:
+                self.mem.stop = f"stuck: {self.mem.idle} screens in a row it could not read"
             self._check_progress(screen)
             if self.mem.stop:
                 return
-            self.sleep(SETTLE_S)
+            self.sleep(WAIT_S if self.entry.get("action", "wait") == "wait" else SETTLE_S)
 
     def summary(self) -> dict:
         m = self.mem
         return {
             "stopped": m.stop, "minutes": self._minutes(), "battles": m.battles, "wins": m.wins,
             "captured": m.captured, "trained": m.trained, "levels": m.levels, "quests": m.quests,
-            "owned": len(self.state.owned), "swaps": m.swaps, "chapters": m.claimed, "damage": m.damage,
+            "owned": len(self.state.owned), "swaps": m.swaps, "heals": m.heals, "chapters": m.claimed, "damage": m.damage,
         }  # fmt: skip
 
     def checkpoint(self) -> None:
@@ -296,7 +326,9 @@ class Agent:
         # Refusals have their own, longer limit.
         if "refused" in self.entry:
             self.mem.refused += 1
-            if self.mem.refused >= MAX_REFUSED:
+            if self.mem.refused == 1:
+                self.mem.refused_at = self.clock()
+            if self.mem.refused >= MAX_REFUSED and self.clock() - self.mem.refused_at >= REFUSED_S:
                 self.mem.stop = f"refused {self.mem.refused} times in a row: {self.entry['refused']}"
             return
         self.mem.refused = 0
@@ -304,7 +336,9 @@ class Agent:
         last, count = self.mem.repeat
         count = count + 1 if key == last else 1
         self.mem.repeat = (key, count)
-        if count >= MAX_REPEAT:
+        if count == 1:
+            self.mem.repeat_at = self.clock()
+        if count >= MAX_REPEAT and self.clock() - self.mem.repeat_at >= REPEAT_S:
             self.mem.stop = f"no progress: {key!r} {count} times in a row"
 
     # -- actions ------------------------------------------------------------------------
@@ -454,7 +488,10 @@ class Agent:
             self.mem.battles += 1
             self.state.count("battles")
             self.state.count("losses")
-        self.mem.stop = "lost a battle; heal the team before running again"
+            self.mem.losses += 1
+        self.mem.hurt = True
+        if not (self.atlas and self.config.heal_at) or self.mem.losses >= MAX_LOSSES:
+            self.mem.stop = "lost a battle; heal the team before running again"
         self._dismiss(screen, r"^continue$", "Continue")
 
     def _card_picture(self, shot: Capture, name: str) -> Path | None:
@@ -542,8 +579,11 @@ class Agent:
         reads = [mem.team_reads.setdefault((i, c.name), []) for i, c in enumerate(team)]
         for read, card in zip(reads, team, strict=True):
             read.append(card.options)
-        mem.maxed |= {k for k in self.config.keep for c in team + bench if c.maxed and T.named(c.name, (k,))}
+        mem.maxed |= {k for k in self._family() for c in team + bench if c.maxed and T.named(c.name, (k,))}
         keep = self._keep()
+        # One form on the team is enough: don't go looking for what it was or will be.
+        on = {k for k in keep if any(T.named(c.name, (k,)) for c in team)}
+        keep = tuple(k for k in keep if k in on or not any(k in T.later_forms(o) or o in T.later_forms(k) for o in on))
         kept = T.plan_keep(team, bench, keep) if mem.keep_swaps < KEEP_SWAPS else None
         if kept:
             if self._swap(screen, team, *kept):
@@ -581,7 +621,12 @@ class Agent:
     def _keep(self) -> tuple[str, ...]:
         """The kept miscrits that still earn XP."""
         done = self.mem.maxed
-        return tuple(k for k in self.config.keep if k not in done and self.state.level(k) != T.LEVEL_CAP)
+        return tuple(k for k in self._family() if k not in done and self.state.level(k) != T.LEVEL_CAP)
+
+    def _family(self) -> tuple[str, ...]:
+        """The kept names, each with what it evolves into: at level 30 Wriggledon became
+        Weylani, and a miscrit nobody named went to the bench."""
+        return tuple(dict.fromkeys(n for k in self.config.keep for n in (k, *T.later_forms(k))))
 
     def _swap(self, screen: S.Screen, team: list[T.Card], card: T.Card, slot: int) -> bool:
         out = team[slot]
@@ -615,6 +660,7 @@ class Agent:
             self.wait("the last move is still playing out")
             return
         b = S.battle(screen)
+        self._note_hp(b)
         self._record_damage(b)
         # The 4th ability can sit where the overworld has Get Miscrits. The guard refuses it
         # there, so leave it off the menu instead of asking again and again.
@@ -635,8 +681,13 @@ class Agent:
             "damage_vs_this_enemy": {n: self.state.average(n, b["enemy"]) for n in abilities},
             "damage_vs_any": {n: self.state.average(n) for n in abilities},
         }  # fmt: skip
-        untried = None if any(m["id"] == "capture" for m in menu) else self._untried(b, list(abilities))
-        if untried:
+        hunt = self._hunt(b, list(abilities))
+        if hunt == "capture" and "capture" not in [m["id"] for m in menu]:
+            menu.append({"id": "capture", "does": "free capture attempt: any attack would knock it out"})
+        untried = None if hunt or any(m["id"] == "capture" for m in menu) else self._untried(b, list(abilities)) or self._fresh(b, list(abilities))
+        if hunt:
+            choice, reason, source = hunt, "a species we don't own: catch it before it faints", "rules"
+        elif untried:
             choice, reason, source = f"ability:{untried}", "no damage record yet: measure it", "explore"
         elif self._clear_best(b, list(abilities), menu):
             choice, reason, source = self.default_choice(state, menu), "best damage on this enemy", "rules"
@@ -680,6 +731,8 @@ class Agent:
             if self.config.dry_run:
                 mem.rotate_check = False
             return
+        if self.atlas and self._travel(shot):
+            return
         if mem.quest_check:
             mem.opened_at = self.clock()
             self.click(*screen.at(*S.QUESTBOARD), "Questboard (claim finished chapters)")
@@ -694,6 +747,101 @@ class Agent:
             mem.cold.append((x, y))  # no battle started: that spot is on cooldown
             mem.search = None
         self._search(screen, shot)
+
+    # -- the healing trip ---------------------------------------------------------------
+
+    def _note_hp(self, b: dict) -> None:
+        """Keep the fighter's HP, and plan a trip if it's low or another miscrit had to step in."""
+        mem, mine, hp = self.mem, b["mine"], b["my_hp"]
+        if not self.config.heal_at or not mine or not hp or not hp[1]:
+            return
+        if mem.fighter is None:
+            mem.fighter = mine
+        same = difflib.SequenceMatcher(None, mine.casefold(), mem.fighter.casefold()).ratio() > 0.7
+        if same:
+            mem.hp = hp
+        mem.hurt = mem.hurt or not same or 100 * hp[0] < self.config.heal_at * hp[1]
+
+    def _travel(self, shot: Capture) -> bool:
+        """Keep track of where the player is, and take the next step of a healing trip.
+        False if there's nothing to do: the player is where the search spots are."""
+        mem, before = self.mem, self.mem.here
+        here = mem.here = self.atlas.locate(shot.png)
+        if here is None:
+            if not (mem.trip or mem.hurt):
+                return False
+            mem.lost += 1
+            if mem.lost == 1:
+                mem.lost_at = self.clock()
+            if mem.lost >= MAX_LOST and self.clock() - mem.lost_at >= LOST_S:
+                if mem.trip is None and not mem.losses:
+                    # No known way to the healer from here. The fighter wins HP back as it
+                    # plays, and the rest of the team can step in, so go on until a loss.
+                    mem.hurt, mem.lost = False, 0
+                    self.say("     no known way to the healer from here: playing on")
+                    return False
+                mem.stop = "hurt, and lost on the way to the healer" if mem.hurt else "lost on the way back"
+            self.wait("no known view here yet")
+            return True
+        mem.lost = 0
+        self.entry["where"] = [here.place, here.x, here.y]
+        if mem.trip is None:
+            if mem.hurt and mem.no_heal:
+                mem.stop = "the last visit to the healer didn't heal the fighter"
+                self.wait(mem.stop)
+                return True
+            if mem.hurt:
+                mem.trip, mem.heal_clicked = "to heal", False
+                if here.place == travel.FOREST:
+                    mem.trip_home = (here.x, here.y)
+            elif here.place != travel.FOREST:
+                mem.trip = "back"  # it wandered out, or the run started here
+            else:
+                return False
+            mem.search = None
+        elif before and before.place == here.place and abs(before.x - here.x) + abs(before.y - here.y) > 8:
+            self.wait("walking")
+            return True
+        back = mem.trip == "back"
+        if back and here.place == travel.FOREST:
+            home = mem.trip_home or (self.atlas.nodes[travel.SPOTS].x, self.atlas.nodes[travel.SPOTS].y)
+            step = self.atlas.toward(here, home)
+            if step is None:
+                mem.trip, mem.search = None, None
+                mem.cold = []
+                return False
+            self.click(*step, "the ground (back to the search spots)")
+            return True
+        door = {
+            (travel.FOREST, False): "to the kingdom", (travel.KINGDOM, False): "to the chapel",
+            (travel.TEMPLE, False): "the healer", (travel.TEMPLE, True): "to the kingdom",
+            (travel.KINGDOM, True): "to the forest",
+        }[here.place, back]  # fmt: skip
+        spot = travel.DOORS[here.place, door]
+        step = self.atlas.toward(here, spot.near) if spot.near else None
+        if step:
+            self.click(*step, f"the ground ({door})")
+        else:
+            self.click(*travel.on_screen(here, spot.at, hop=False), door)
+        return True
+
+    def on_healer(self, screen: S.Screen, shot: Capture) -> None:
+        mem = self.mem
+        text = " ".join(ln.text for ln in screen.lines if ln.x > 0.6 * screen.width and ln.y > 0.28 * screen.height)
+        self.entry["healer"] = text[:300]
+        heal = screen.find(r"^heal my miscrits$")
+        if heal and mem.trip == "to heal" and not mem.heal_clicked:
+            if not re.search(r"for\s*10\s*virtue", text, re.IGNORECASE):
+                mem.stop = "the healer's price isn't 10 Virtue any more"
+                self.wait(mem.stop)
+            elif self.click_line(heal, "Heal My Miscrits (10 Virtue)"):
+                mem.heal_clicked = True
+            return
+        if mem.heal_clicked and mem.trip == "to heal":
+            mem.trip, mem.hurt, mem.check_heal = "back", False, True
+            mem.heals += 1
+            self.notify("Healed the team", f"Trip {mem.heals} to the healer")
+        self._dismiss(screen, r"^leave\W*$|^goodbye\W*$", "Leave the healer")
 
     def _budget_spent(self) -> bool:
         mem, c = self.mem, self.config
@@ -758,15 +906,35 @@ class Agent:
 
     def _may_capture(self, b: dict) -> bool:
         """The capture rules live here, not in the prompt: a small model ignored them."""
-        return (
+        return self._wanted(b) and (b["capture_chance"] or 0) >= self.config.capture_at
+
+    def _wanted(self, b: dict) -> bool:
+        """Is this a species to catch, with the battle's one free attempt still unused?"""
+        return bool(
             self.config.capture
+            and b["enemy"]
             and b["capture"] is not None
             and not self.mem.capture_used
-            and (b["capture_chance"] or 0) >= self.config.capture_at
             and b["enemy"] not in self.mem.captured
             and not self.state.owns(b["enemy"])
             and self.state.collection_read is not None  # else a "new" species may be owned
         )
+
+    def _hunt(self, b: dict, abilities: list[str]) -> str | None:
+        """What to do on a species we don't own: capture once the chance is good; until then the
+        hardest hit it will survive; if every hit would knock it out, capture at any chance, as
+        it is free. A level 35 fighter knocked out 50 HP rares in one hit, so nothing was caught."""
+        if not self._wanted(b):
+            return None
+        if self._may_capture(b):
+            return "capture"
+        power = {n: self.state.average(n, b["enemy"]) or self.state.average(n) for n in abilities}
+        hits = {n: p for n, p in power.items() if p and p >= WEAK}
+        if not hits:
+            return None  # nothing measured yet
+        hp = b["enemy_hp"][0] if b["enemy_hp"] else 0  # unread: don't risk a hit
+        safe = [n for n, p in hits.items() if p * MARGIN < hp]
+        return f"ability:{max(safe, key=hits.get)}" if safe else "capture"
 
     def _moved(self) -> None:
         self.mem.moved_at = self.clock()
@@ -775,6 +943,11 @@ class Agent:
     def _start_battle(self, screen: S.Screen) -> None:
         b = S.battle(screen)
         self.entry["battle_start"] = {k: b[k] for k in ("enemy", "enemy_hp", "mine", "my_hp")}
+        self._note_hp(b)
+        if self.mem.check_heal and b["my_hp"]:
+            self.mem.check_heal = False
+            if self.mem.hurt:
+                self.mem.no_heal = True
         self.mem.in_battle = True
         self.mem.capture_used = False
         self.mem.last_move = None
@@ -809,6 +982,21 @@ class Agent:
                 return name
         return None
 
+    def _fresh(self, b: dict, abilities: list[str]) -> str | None:
+        """When nothing measured on this enemy does damage, an ability not yet measured on it,
+        at any HP; else None. A bench miscrit that comes in mid-battle has no record, and one
+        stat move read as 0 damage was the best known, so it was used until the run stopped."""
+        enemy = b["enemy"]
+        known = [a for a in (self.state.average(n, enemy) for n in abilities) if a is not None]
+        if not enemy or not known or max(known) >= WEAK:
+            return None
+        for name in abilities:
+            overall = self.state.average(name)
+            if self.state.average(name, enemy) is None and (enemy, name) not in self.mem.tried:
+                if overall is None or overall >= WEAK:
+                    return name
+        return None
+
     def _clear_best(self, b: dict, abilities: list[str], menu: list[dict]) -> bool:
         """An ability has a good record on this enemy, so the best one is a lookup. Asking the
         model took about 4 s a turn, and it named the highest number all 147 times."""
@@ -827,6 +1015,9 @@ class Agent:
         else:
             return
         damage = move["hp_before"][0] - after
+        if damage < 0:  # the enemy healed, or its HP was misread: not the move's doing
+            self.mem.last_move = None
+            return
         if damage:  # the fight moves on, so the same move again isn't a stuck loop
             self.mem.repeat = ("", 0)
         hit = {"enemy": move["enemy"], "ability": move["ability"], "damage": damage}
@@ -869,10 +1060,17 @@ class Agent:
             return fallback, f"model chose {action!r}, not on the menu; used the rules", "rules"
         return action, str(reply.get("reason", ""))[:200], self.config.model
 
+    def _spots(self, png: bytes, player: tuple[float, float]) -> list[tuple[float, float]]:
+        """Every object that stands out from the grass, in random order: rocks, logs, flowers
+        and glows have their own miscrits, and the nearest first kept to the same few stumps."""
+        found = spots.objects(png, player)
+        random.shuffle(found)
+        return found
+
     def _search(self, screen: S.Screen, shot: Capture) -> None:
         player = screen.at(*S.PLAYER)
         found = [
-            c for c in spots.candidates(shot.png, player)
+            c for c in self._spots(shot.png, player)
             if (c[0] - player[0]) ** 2 + (c[1] - player[1]) ** 2 > 50**2
             and all((c[0] - x) ** 2 + (c[1] - y) ** 2 > 30**2 for x, y in self.mem.cold)
         ]  # fmt: skip
@@ -924,6 +1122,9 @@ def keep_awake(enabled: bool = True) -> Iterator[None]:
 
 def play(bridge: Bridge, config: Config) -> dict[str, Any]:
     notifier = Notifier(config.notify)  # a bad --notify fails here, before any input
-    agent = Agent(bridge, config, notify=notifier.send if config.notify else None)
+    atlas = None
+    if config.heal_at:
+        atlas = travel.Atlas(grown=config.state_path.parent / "atlas" if config.state_path else None)
+    agent = Agent(bridge, config, notify=notifier.send if config.notify else None, atlas=atlas)
     with keep_awake(not config.dry_run):
         return agent.run()
