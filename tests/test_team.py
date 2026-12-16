@@ -1,4 +1,7 @@
+from pathlib import Path
+
 import pytest
+from PIL import Image
 
 from conftest import load_screen
 from screenbridge.ocr import Line
@@ -144,3 +147,22 @@ def test_a_long_name_with_one_misread_letter_still_matches():
     assert T.named("Bllghted Dandylion", ("Blighted Dandylion",))
     assert not T.named("Dark Squibee", ("Dark Sparkupine", "Squibee", "Dark Quirk"))
     assert not T.named("Blighted Flue", ("Blighted Flowerpiller", "Blighted Dandylion"))
+
+
+def test_ratings_are_read_from_the_letter_on_the_portrait():
+    # The 16 corners of a real My Miscrits screen (2026-12-15), as the user reads them.
+    strip = Image.open(Path(__file__).parent / "fixtures" / "ratings.png").convert("RGB")
+    expected = "B+ S A+ A+ S+ S A+ A B S A S C S+ S S".split()
+    for i, rating in enumerate(expected):
+        im = Image.new("RGB", (1356, 848), (220, 230, 240))
+        im.paste(strip.crop((i * 25, 0, i * 25 + 25, 22)), (347, 357))
+        for off in (-4, 0, 4):  # the OCR's name box wanders
+            assert T.read_rating(im, Line("Name", 400 + off, 340, 60, 12)) == rating, i
+    assert T.read_rating(Image.new("RGB", (1356, 848)), Line("Name", 400, 340, 60, 12)) is None
+
+
+def test_the_best_rated_copy_goes_on_the_team():
+    team = [T.Card(n, 30, 0, 0) for n in ("Afterburn", "Coraswine", "Dark Kang", "Weylani")]
+    bench = [T.Card("Charix", 12, 1, 1, rating="B"), T.Card("Charix", 1, 2, 2, rating="S+")]
+    card, slot = T.plan_keep(team, bench, ("Charix",))
+    assert card.rating == "S+" and slot == 1

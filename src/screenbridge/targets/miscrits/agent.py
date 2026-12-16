@@ -600,7 +600,10 @@ class Agent:
             elif not save:
                 self.wait("no Save button read yet")
             return
-        team, bench = T.cards(screen.lines, screen.width, screen.height)
+        with Image.open(BytesIO(shot.png)) as im:
+            team, bench = T.cards(screen.lines, screen.width, screen.height, im.convert("RGB"))
+        for card in team + bench:
+            self.state.rated(card.name, card.rating)
         reads = [mem.team_reads.setdefault((i, c.name), []) for i, c in enumerate(team)]
         for read, card in zip(reads, team, strict=True):
             read.append(card.options)

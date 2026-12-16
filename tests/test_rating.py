@@ -30,3 +30,13 @@ def test_the_lowest_chance_survives_a_restart(tmp_path):
     state.wild_rating("Charix", 17)
     state.save()
     assert State.load(tmp_path / "s.json").wild_rating("Charix", 27) is None
+
+
+def test_ratings_read_in_my_miscrits_count_across_the_whole_line():
+    state = State()
+    state.rated("Dark Subterhu...", "S+")  # as the panel cuts it
+    state.rated("Dark Subterhu...", None)
+    assert not state.upgrade("Dark Quirk", "S") and not state.upgrade("Dark Quirk", "S+")
+    state.rated("Charix", "A")
+    state.rated("Charix", "B")  # a second copy doesn't hide the better one
+    assert state.owned["Charix"]["rating"] == "A" and state.upgrade("Charix", "S")
