@@ -751,9 +751,9 @@ def test_hurt_with_no_known_way_to_the_healer_plays_on_until_a_loss():
 
 def test_a_kept_miscrit_is_still_kept_after_it_evolves():
     agent, _ = make_agent([], keep=("Terrapig", "Blighted Dandylion"))
-    assert agent._keep() == ("Terrapig", "Coraswing", "Blighted Dandylion", "Blighted Pawthorne", "Blighted Bloomane")
-    agent.mem.maxed = {"Coraswing"}
-    assert "Coraswing" not in agent._keep()
+    assert agent._keep() == ("Terrapig", "Coraswine", "Blighted Dandylion", "Blighted Pawthorne", "Blighted Bloomane")
+    agent.mem.maxed = {"Coraswine"}
+    assert "Coraswine" not in agent._keep()
 
 
 def test_the_daily_rewards_popup_is_closed_and_the_guard_allows_it():
@@ -793,6 +793,14 @@ def test_a_top_bar_that_never_reads_does_not_hang_the_run(monkeypatch):
     agent.run()
     assert not agent.mem.train_check
 
+
+def test_a_miscrit_whose_final_form_is_maxed_is_not_kept():
+    state = State(collection_read="2026-12-14T15:00:00+00:00")
+    state.saw("Dark Sub terhuge", 35)  # as the OCR saved it
+    state.saw("Bloomane", 35)  # another miscrit than the Blighted one
+    agent, _ = make_agent(["overworld"], model="none", state=state, keep=("Dark Quirk", "Dark Kinkoon", "Blighted Dandylion"))
+    assert not any("Kinkoon" in k or "Quirk" in k or "Centaurpede" in k for k in agent._keep())
+    assert "Blighted Pawthorne" in agent._keep()
 
 
 def test_input_dropped_for_a_pause_just_looks_again(monkeypatch):

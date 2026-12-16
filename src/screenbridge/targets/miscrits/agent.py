@@ -643,7 +643,18 @@ class Agent:
     def _keep(self) -> tuple[str, ...]:
         """The kept miscrits that still earn XP."""
         done = self.mem.maxed
-        return tuple(k for k in self._family() if k not in done and self.state.level(k) != T.LEVEL_CAP)
+        return tuple(
+            k for k in self._family()
+            if k not in done and self.state.level(k) != T.LEVEL_CAP and not self._outgrown(k)
+        )  # fmt: skip
+
+    def _outgrown(self, name: str) -> bool:
+        """Its final form is already owned at the level cap (a Dark Quirk, with a level 35 Dark
+        Subterhuge): more XP only makes a second copy."""
+        later = T.later_forms(name)
+        return bool(later) and any(
+            (entry.get("level") or 0) >= T.LEVEL_CAP and T.named(owned, later[-1:]) for owned, entry in self.state.owned.items()
+        )
 
     def _family(self) -> tuple[str, ...]:
         """The kept names, each with what it evolves into: at level 30 Wriggledon became
