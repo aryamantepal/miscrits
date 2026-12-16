@@ -145,3 +145,28 @@ def test_a_view_of_another_shape_is_refused(size, ok):
         return check([], size[0] / 2, size[1] / 2, *size)
     with pytest.raises(BridgeError, match="fullscreen"):
         check([], size[0] / 2, size[1] / 2, *size)
+
+
+@pytest.mark.parametrize("text", ["Battle Arena", "Find Match", "Ranked Battle", "Challenge"])
+def test_competitive_battles_are_never_started(text):
+    lines = [Line(text, 600, 400, 90, 20)]
+    with pytest.raises(BridgeError, match="competitive"):
+        check(lines, 640, 410, 1354, 850)
+    check(lines, 200, 700, 1354, 850)  # elsewhere is fine
+
+
+def test_wild_battles_are_not_taken_for_competitive_ones():
+    for text in ("Search for Miscrit", "Win 20 Wild Battles", "Abilities", "It's your turn!"):
+        check([Line(text, 600, 400, 90, 20)], 640, 410, 1354, 850)
+
+
+def test_a_still_button_read_with_and_without_its_space_passes():
+    # gemma-4: TRAIN NOW was refused 7 times in a row as "still moving".
+    run_guard([Line("TRAIN NOW", 642, 170, 106, 16)], [Line("TRAINNOW", 642, 170, 108, 18)], 695, 178)
+    with pytest.raises(BridgeError, match="still moving"):
+        run_guard([Line("TRAIN NOW", 642, 170, 106, 16)], [Line("TRAINNOW", 642, 190, 108, 18)], 695, 178)
+
+
+def test_a_price_is_seen_when_the_ocr_drops_the_space():
+    with pytest.raises(BridgeError, match="costs currency"):
+        check([Line("TRAINfor 5", 642, 170, 106, 16)], 695, 178, 1354, 850)

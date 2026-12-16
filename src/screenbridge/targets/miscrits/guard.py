@@ -21,12 +21,18 @@ from ...errors import BridgeError
 from ...ocr import Line, blocks, recognize
 
 # "for 5", "for 18 ©", "Attempt for 10", and words that only appear on paid actions.
-PRICE = re.compile(r"\bfor\s*\d|\bbuy\b|purchase|\bunlock\b|\$\s*\d|platinum", re.IGNORECASE)
+# No \b before "for": the OCR drops spaces ("TRAINNOW"), so a price can read "TRAINfor 5".
+PRICE = re.compile(r"for\s*\d|\bbuy\b|purchase|\bunlock\b|\$\s*\d|platinum", re.IGNORECASE)
 
 # A paid Confirm dialog puts the price in its question ("Add 1 extra stat points to
 # Ancestrike for 1 Platinum?") and the Yes button 30+ px below it, outside BUTTON_MARGIN.
 # While any price is on screen, these buttons are refused wherever they are; and so is
 # anything under a priced question, except a way out.
+# Competitive battles against other players are the user's own business: never start one
+# (2026-12-16). The village has a "Battle Arena" sign, which the player walks past.
+ARENA = re.compile(r"\barena\b|\bpvp\b|\branked\b|find\s*(a\s*)?(match|opponent|battle)|\bopponent\b.*\bsearch|matchmaking|challenge", re.IGNORECASE)
+ARENA_PX = (150, 130)  # the sign stands this far from the door
+
 AGREE = re.compile(r"^(yes|confirm|accept|buy|purchase|ok)!?$", re.IGNORECASE)
 WAY_OUT = re.compile(r"^(no|cancel|close|x|back)$", re.IGNORECASE)
 DIALOG_PX = (120, 100)  # how far a dialog reaches beside and below its question
@@ -121,6 +127,9 @@ def check(lines: list[Line], x: float, y: float, width: int, height: int, png: b
                 f"Refused: ({x:.0f}, {y:.0f}) is in the no-click zone for {name}, "
                 "which can spend currency."
             )
+    for block in blocks(lines):
+        if ARENA.search(block.text) and block.contains(x, y, *ARENA_PX):
+            raise BridgeError(f"Refused: ({x:.0f}, {y:.0f}) is by {block.text!r}: competitive battles are off limits.")
     priced = [block for block in blocks(lines) if PRICE.search(block.text)]
     for block in priced:
         if block.contains(x, y, *BUTTON_MARGIN):
@@ -148,10 +157,16 @@ def _near(lines: list[Line], x: float, y: float) -> list[Line]:
     return [ln for ln in lines if abs(ln.center[0] - x) <= NEAR_PX and abs(ln.center[1] - y) <= NEAR_PX]
 
 
+def _same(a: Line, b: Line) -> bool:
+    """The same text, spaces aside: the OCR reads one still button as TRAIN NOW and TRAINNOW by
+    turns, which kept free training refused for 33 s (gemma-4, 2026-12-16)."""
+    return "".join(a.text.split()) == "".join(b.text.split())
+
+
 def _at(line: Line, lines: list[Line]) -> bool:
     """Is the same text in the same place in the other read?"""
     return any(
-        o.text == line.text and abs(o.x - line.x) <= MOVE_TOLERANCE_PX and abs(o.y - line.y) <= MOVE_TOLERANCE_PX
+        _same(o, line) and abs(o.x - line.x) <= MOVE_TOLERANCE_PX and abs(o.y - line.y) <= MOVE_TOLERANCE_PX
         for o in lines
     )
 
@@ -165,7 +180,7 @@ def _moving(a: list[Line], b: list[Line], x: float, y: float) -> bool:
     for line in near_a:
         if _at(line, near_b):
             continue
-        if any(o.text == line.text for o in near_b) or line.contains(x, y, *BUTTON_MARGIN):
+        if any(_same(o, line) for o in near_b) or line.contains(x, y, *BUTTON_MARGIN):
             return True
     return any(line.contains(x, y, *BUTTON_MARGIN) and not _at(line, near_a) for line in near_b)
 

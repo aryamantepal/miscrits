@@ -9,6 +9,14 @@ table's own eight Dark rows do (bar one spelling), so only the plain lines are l
 
 VARIANTS = ("Dark", "Light", "Blighted", "Elite")
 
+# First forms with two elements, from a fan list (dictionaryofmiscrits.weebly.com/dual-miscrits.html,
+# read 2026-12-16). It is undated, so the current game may differ.
+DUAL = (
+    "Elkenhoof", "Featherbeak", "Zimbabo", "Vinethra", "Shurikoon", "Toothy", "Mooncrit", "Quackers",
+    "Honeybolt", "Duggy", "Nanaslug", "Iguanar", "Twilly", "Cadbunny", "Mari", "Syre", "Freedom", "Lobo",
+    "Dorux", "Splender", "Chico", "Defilio",
+)  # fmt: skip
+
 LINES: tuple[tuple[str, ...], ...] = (
     # Not in the table; seen in the game on 2026-12-14. The line's other forms are unknown.
     ("Ancestrike", "Kingly"),

@@ -6,8 +6,9 @@ With a Hold on the bridge, the bot:
 - waits while somebody is moving the mouse;
 - follows the panel's Pause, Resume and Stop buttons.
 
-The panel is a separate process (AppKit needs its own main thread). The two talk through one
-small file: "run", "pause" or "stop".
+The panel is a separate process (AppKit needs its own main thread). The two talk through a
+small file: "run", "pause" or "stop". A second one, note_file(), tells the panel what the bot
+is waiting for.
 """
 
 import math
@@ -25,6 +26,13 @@ AWAY_S = 2.0  # not in front for this long: the person left (a load or a busy ga
 STILL_S = 3.0  # the mouse has to rest this long before the bot takes it back
 HAND_PX = 25.0  # further than this from where the bot left the cursor: a hand moved it
 POLL_S = 0.1
+
+
+MOUSE_NOTE = "Waiting for your mouse"
+
+
+def note_file(path: Path) -> Path:
+    return path.with_suffix(".note")
 
 
 class HeldUp(BridgeError):
@@ -99,11 +107,17 @@ class Hold:
         if home is None or math.dist(at, home) <= HAND_PX:
             return False
         since = self.clock()
-        while self.word() == "run" and self.clock() - since < STILL_S:
-            self.sleep(POLL_S)
-            now = self.cursor()
-            if math.dist(now, at) > 2:
-                at, since = now, self.clock()
+        self.say("     waiting: the mouse is in use")
+        note = note_file(self.path)
+        note.write_text(MOUSE_NOTE)
+        try:
+            while self.word() == "run" and self.clock() - since < STILL_S:
+                self.sleep(POLL_S)
+                now = self.cursor()
+                if math.dist(now, at) > 2:
+                    at, since = now, self.clock()
+        finally:
+            note.unlink(missing_ok=True)
         self.rested = at
         return True
 
@@ -155,7 +169,11 @@ def panel_main(path: Path, seconds: float | None = None) -> None:
                 word = path.read_text().strip()
             except OSError:
                 return
-            self.label.setStringValue_({"run": "Bot is playing", "pause": "Bot is paused"}.get(word, "Stopping…"))
+            try:
+                playing = note_file(path).read_text().strip() or "Bot is playing"
+            except OSError:
+                playing = "Bot is playing"
+            self.label.setStringValue_({"run": playing, "pause": "Bot is paused"}.get(word, "Stopping…"))
             self.button.setTitle_("Resume" if word == "pause" else "Pause")
 
     app = AppKit.NSApplication.sharedApplication()

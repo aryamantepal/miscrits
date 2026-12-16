@@ -2,6 +2,8 @@ import itertools
 import json
 
 import pytest
+
+from screenbridge.targets.miscrits.screen import Screen
 from PIL import Image
 
 from conftest import blank_capture, load_screen
@@ -848,3 +850,48 @@ def test_the_chance_is_only_a_rating_at_full_hp():
     agent, _ = make_agent([], model="none", state=state)
     agent._note_rating(wild(27, (60, 92), "Mech"))
     assert agent.mem.prize is None and state.chances == {}
+
+
+def test_best_fills_free_slots_with_dual_types_then_ratings():
+    state = State(collection_read="2026-12-14T15:00:00+00:00")
+    for name, level, rating in (
+        ("Afterburn", 35, "B+"), ("Dark Subterhuge", 35, "S+"), ("Dark Kinkoon", 12, "S"), ("Nessy", 7, "S+"),
+        ("Flameling", 7, "S"), ("Huffenpuff", 10, "S"), ("Hydroseal", 8, "C"), ("Defilio", 5, None),
+        ("Dark Kang", 26, "A+"), ("Dark Flamaroo", 18, "A+"),
+    ):  # fmt: skip
+        state.saw(name, level)
+        state.rated(name, rating)
+    agent, _ = make_agent([], model="none", state=state, best=True)
+    keep = agent._keep()
+    assert [k for k in keep if k in state.owned] == ["Defilio", "Nessy", "Huffenpuff"]  # no Dark Kinkoon
+    agent, _ = make_agent([], model="none", state=state, best=True, keep=("Dark Kang", "Nessy"))
+    assert [k for k in agent._keep() if k in state.owned] == ["Dark Kang", "Nessy", "Defilio"]
+    agent, _ = make_agent([], model="none", state=state, keep=("Dark Kang",))
+    assert "Defilio" not in agent._keep()
+
+
+def test_an_evolution_the_table_lacks_is_learned_from_the_level_up_card():
+    agent, _ = make_agent([], model="none", keep=("Defilio",))
+    agent.mem.training = "Defilio"
+    card = Screen("level_up", [Line("Newform is now level 10!", 500, 200, 200, 20)], 1356, 848)
+    agent.on_level_up(card, None)
+    assert agent.state.evolved == {"Defilio": "Newform"} and "Newform" in agent._keep()
+
+
+def test_train_is_visited_every_few_wins_whatever_the_summary_says():
+    agent, _ = make_agent(["battle_wait", win("+38xp", "+38xp")], model="none", battles=99)
+    agent.mem.scanned, agent.mem.wins = True, 7
+    agent.run()
+    assert agent.mem.wins == 8 and agent.mem.train_check
+
+
+def test_unread_hp_is_looked_at_again_before_the_free_capture_is_spent():
+    # gemma-2: "7V/115" used up the one free try on an Opigum at 56%.
+    agent, _ = make_agent([], state=State(collection_read="earlier"))
+    b = {"enemy": "Mech", "enemy_hp": None, "my_hp": (168, 168), "capture": object(), "capture_chance": 56}
+    assert [agent._hp_unread(b) for _ in range(4)] == [True, True, True, False]
+    agent.mem.hp_looks = 0
+    assert not agent._hp_unread({**b, "capture_chance": 85})  # good enough whatever the HP is
+    assert not agent._hp_unread({**b, "enemy_hp": (70, 115)})
+    agent.mem.capture_used = True
+    assert not agent._hp_unread(b)
