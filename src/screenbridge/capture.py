@@ -1,4 +1,4 @@
-"""Capture one window with the system `screencapture` tool.
+"""Capture one window: from the window server, or with the system `screencapture` tool.
 
 The tool ships with macOS and keeps working on macOS 15+, where the SDK marks
 CGWindowListCreateImage obsolete.
@@ -76,21 +76,45 @@ def _screencapture(window_id: int, out: Path) -> None:
         time.sleep(NOT_READY_INTERVAL_S)
 
 
-def capture(window: Window) -> Capture:
-    timestamp = datetime.now(UTC).isoformat(timespec="milliseconds")
+def _quartz(window_id: int) -> Image.Image | None:
+    """The window's picture straight from the window server: about 0.1 s, where screencapture
+    takes 0.7 s. None if this macOS won't give it, and then screencapture is used."""
+    import Quartz
+
+    shoot = getattr(Quartz, "CGWindowListCreateImage", None)
+    if shoot is None:
+        return None
+    image = shoot(
+        Quartz.CGRectNull, Quartz.kCGWindowListOptionIncludingWindow, window_id,
+        Quartz.kCGWindowImageBoundsIgnoreFraming,
+    )  # fmt: skip
+    if image is None:
+        return None
+    size = (Quartz.CGImageGetWidth(image), Quartz.CGImageGetHeight(image))
+    if min(size) < 2 or Quartz.CGImageGetBitsPerPixel(image) != 32:
+        return None
+    data = Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(image))
+    return Image.frombuffer("RGB", size, bytes(data), "raw", "BGRX", Quartz.CGImageGetBytesPerRow(image), 1)
+
+
+def _with_tool(window_id: int) -> Image.Image:
     with tempfile.TemporaryDirectory(prefix="screenbridge-") as tmp:
         raw_path = Path(tmp) / "raw.png"
-        _screencapture(window.window_id, raw_path)
+        _screencapture(window_id, raw_path)
         with Image.open(raw_path) as raw:
             raw.load()
-            image = raw.convert("RGB")
+            return raw.convert("RGB")
 
+
+def capture(window: Window) -> Capture:
+    timestamp = datetime.now(UTC).isoformat(timespec="milliseconds")
+    image = _quartz(window.window_id) or _with_tool(window.window_id)
     capture_scale = image.width / window.bounds.width
     size = image_size(window.bounds)
     if image.size != size:
         image = image.resize(size, Image.Resampling.LANCZOS)
     buf = BytesIO()
-    image.save(buf, format="PNG", optimize=True)
+    image.save(buf, format="PNG", compress_level=1)
     return Capture(
         png=buf.getvalue(),
         window=window,

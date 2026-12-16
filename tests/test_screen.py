@@ -89,3 +89,9 @@ def test_a_ready_row_is_named_from_the_list_not_the_left_menu():
              Line("3/6 Tasks Left", 16, 350, 70, 10), Line("Sparkspeck", 404, 336, 78, 14),
              Line("READY TOTRAIN", 434, 358, 90, 14)]  # fmt: skip
     assert [ln.text for ln in S.ready_rows(S.classify(lines, 1354, 850))] == ["Sparkspeck"]
+
+
+def test_a_dropped_space_does_not_hide_the_players_turn():
+    # As read on 2026-12-15, when the agent waited on its own turn until it was stopped.
+    lines = [Line(t, 0, 0, 10, 10) for t in ("Abilities", "Items", "It's yourturn!")]
+    assert S.classify(lines, 1356, 848).state == "battle_turn"

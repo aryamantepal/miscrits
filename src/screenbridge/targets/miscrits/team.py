@@ -15,6 +15,7 @@ level, or a lower form of a line whose later form is owned (Dark Quirk, with a D
 Subterhuge owned). The game shows no evolution lines, so those come in as skip names.
 """
 
+import difflib
 import math
 import re
 from collections.abc import Iterable
@@ -59,6 +60,9 @@ def named(name: str, names: tuple[str, ...] | list[str]) -> bool:
     for other in (n.casefold().strip() for n in names):
         a, b = full.rstrip(".…"), other.rstrip(".…")
         if a == b or (a != full and len(a) >= 6 and b.startswith(a)) or (b != other and len(b) >= 6 and a.startswith(b)):
+            return True
+        # one misread letter in a long name: "Bllghted Dandylion"
+        if min(len(a), len(b)) >= 12 and difflib.SequenceMatcher(None, a, b).ratio() > 0.92:
             return True
     return False
 
