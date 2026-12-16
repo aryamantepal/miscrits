@@ -11,6 +11,8 @@ from ...ocr import Line
 
 # The close (X) button of the Train panel once it has slid into place.
 TRAIN_PANEL_CLOSE = (0.7363, 0.1788)
+# The X of the Daily Rewards popup.
+DAILY_REWARDS_CLOSE = (0.7275, 0.2475)
 # Where the camera keeps the player in the overworld.
 PLAYER = (0.51, 0.45)
 # The Questboard (story quests): its icon in the left bar, and the open book's X.
@@ -33,6 +35,8 @@ _STATES = [
     ("chapter_complete", [r"rewards have been added"]),
     # The map icon's list of what spawns in this area today: a popup over the overworld.
     ("spawn_list", [r"can be found today"]),
+    # Opens by itself over the overworld when the day changes. Its X has no text.
+    ("daily_rewards", [r"^daily rewards$", r"collect rewards"]),
     ("questboard", [r"story quest"]),
     ("healer", [r"^miscrit healer$"]),  # his dialog, in the chapel
     ("team_panel", [r"change the order of your party"]),

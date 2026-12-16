@@ -754,3 +754,41 @@ def test_a_kept_miscrit_is_still_kept_after_it_evolves():
     assert agent._keep() == ("Terrapig", "Coraswing", "Blighted Dandylion", "Blighted Pawthorne", "Blighted Bloomane")
     agent.mem.maxed = {"Coraswing"}
     assert "Coraswing" not in agent._keep()
+
+
+def test_the_daily_rewards_popup_is_closed_and_the_guard_allows_it():
+    # As read on 2026-12-15: it opened over the map at midnight UTC, whose text still showed.
+    lines = [
+        Line("Daily Rewards", 390, 182, 144, 20), Line("Come back every day to collect rewards!", 460, 222, 438, 22),
+        Line("Day 3", 628, 268, 64, 22), Line("10000 Gold", 616, 308, 88, 16), Line("Day 7", 806, 270, 64, 20),
+        Line("Bronze Crate", 764, 312, 150, 22), Line("3-Day Streak", 422, 610, 100, 14),
+        Line("Get Miscrits", 928, 770, 86, 19),
+    ]  # fmt: skip
+    x, y = 0.7275 * 1356, 0.2475 * 848
+    guard.check(lines, x, y, 1356, 848)  # raises if it would refuse
+    agent, bridge = make_agent([lines], model="none")
+    agent.run()
+    assert bridge.clicks == [pytest.approx((x, y), abs=2)]
+
+
+def test_a_search_that_never_finds_a_spot_stops_the_run(monkeypatch):
+    agent, _ = make_agent(["overworld"] * 60, model="none")
+    monkeypatch.setattr(agent, "_spots", lambda png, player: [])
+    agent.run()
+    assert agent.mem.stop.startswith("stuck: no search spot")
+
+
+def test_training_waits_for_the_top_bar_to_appear():
+    # hunt-6 step 3054: READY TO TRAIN on the win summary, then a map without its top bar.
+    bare = [ln for ln in load_screen("overworld")[0] if ln.text != "Train"]
+    agent, bridge = make_agent([bare, bare, "overworld"], model="none", scan=True)  # scan: the run starts by opening Train
+    agent.run()
+    assert bridge.clicks == [center("overworld", "Train")]
+
+
+def test_a_top_bar_that_never_reads_does_not_hang_the_run(monkeypatch):
+    bare = [ln for ln in load_screen("overworld")[0] if ln.text != "Train"]
+    agent, _ = make_agent([bare] * 12, model="none", clock=ticking(5), scan=True)
+    monkeypatch.setattr(agent, "_spots", lambda png, player: [])
+    agent.run()
+    assert not agent.mem.train_check
