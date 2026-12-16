@@ -37,7 +37,7 @@ LINES: tuple[tuple[str, ...], ...] = (
     ("Drousie", "Flippid", "Loomoon", "Slothera"),
     ("Prawnja", "Hermetalcrab", "Shellgun", "Clawnmurai"),
     ("Hydroseal", "Streamlion", "Elefood", "Squalrus"),
-    ("Snortus", "Boartle", "Terrapig", "Coraswing"),
+    ("Snortus", "Boartle", "Terrapig", "Coraswine"),
     ("Nessy", "Lockeel", "Cryptile", "Aquine"),
     ("Shellbee", "Enopen", "Amari", "Kalamos"),
     ("Squibee", "Bilgebrat", "Pirapus", "Krakenhook"),
