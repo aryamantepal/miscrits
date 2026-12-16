@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .screen import MAX_LEVEL_TEXT
+from .team import BEST_FIRST, later_forms, named
 
 DEFAULT_PATH = Path.home() / ".screenbridge" / "miscrits.json"
 DAMAGE_KEEP = 10
@@ -39,6 +40,10 @@ def _now() -> str:
 # in our logs fit: no common was under 27, no rare under 17. Exotics and up show about 1%.
 TOP_CHANCES = (27, 17, 7)
 RATINGS = ("S+", "S")  # best first; the only two worth a second copy
+
+
+def _rank(rating: str | None) -> int:
+    return BEST_FIRST.index(rating) if rating in BEST_FIRST else len(BEST_FIRST)
 
 
 def rating_from_chance(chance: int, lowest: int) -> str | None:
@@ -116,12 +121,19 @@ class State:
         lowest = self.chances[name] = min(chance, self.chances.get(name, chance))
         return rating_from_chance(chance, lowest)
 
+    def rated(self, name: str, rating: str | None) -> None:
+        """Keep the best rating read for a miscrit in My Miscrits."""
+        entry = self.owned.setdefault(name, {})
+        if rating in BEST_FIRST and BEST_FIRST.index(rating) < _rank(entry.get("rating")):
+            entry["rating"] = rating
+
     def upgrade(self, name: str, rating: str | None) -> bool:
-        """Is this rating better than every copy whose rating is known? The collection screens
-        don't show ratings, so only captures count; with none known, one S or S+ is worth it."""
-        known = [RATINGS.index(c["rating"]) if c["rating"] in RATINGS else len(RATINGS)
-                 for c in self.captured if c["name"].casefold() == name.casefold() and c["rating"]]  # fmt: skip
-        return rating in RATINGS and all(RATINGS.index(rating) < k for k in known)
+        """Is this an S or S+ that beats every copy whose rating is known, in any form? An S
+        Dark Quirk is no use next to an S+ Dark Subterhuge. With none known, it's worth it."""
+        line = (name, *later_forms(name))
+        known = [c["rating"] for c in self.captured if named(c["name"], line)]
+        known += [entry.get("rating") for owned, entry in self.owned.items() if named(owned, line)]
+        return rating in RATINGS and all(_rank(rating) < _rank(k) for k in known if k)
 
     # -- battle -------------------------------------------------------------------------
 

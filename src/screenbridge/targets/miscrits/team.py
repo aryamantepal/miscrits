@@ -21,6 +21,8 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from PIL import Image
+
 from ...ocr import Line
 from .evolutions import LINES, VARIANTS
 from .screen import MAX_LEVEL_TEXT
@@ -51,6 +53,48 @@ class Card:
     y: float
     options: frozenset[int] = frozenset()  # team cards: every level this read can mean
     maxed: bool = False  # at LEVEL_CAP
+    rating: str | None = None  # "S+", "A", ...; None if unread
+
+
+# The rating is a letter on the portrait's bottom left corner, too small for the OCR. Each
+# letter has its own colour, and a "+" sits to its lower right, over the card's pale ground.
+# Measured on 2026-12-15 at 1356x848; D and F haven't been seen, so they read as None.
+_GRADES = {"S": (204, 82, 32), "A": (230, 66, 54), "B": (80, 178, 64), "C": (205, 105, 232)}
+# Where names start in the four team and bench columns. The OCR can be 4 px off, which is
+# enough to take the foot of an A for a "+".
+_NAME_COLUMNS = {"team": (400, 568, 736, 904), "bench": (408, 571, 734, 897)}
+_GRADE_TOL, _LETTER_PX, _PLUS_PX = 48, 14, 2
+BEST_FIRST = ("S+", "S", "A+", "A", "B+", "B", "C+", "C")
+
+
+def read_rating(im: Image.Image, name: Line) -> str | None:
+    """The rating on a My Miscrits card, from the screenshot and the card's name line."""
+    k = im.width / 1356
+    columns = _NAME_COLUMNS["team" if name.y < _TEAM_NAMES[1] * im.height else "bench"]
+    start = min(columns, key=lambda x: abs(name.x / k - x))
+    if abs(name.x / k - start) > 12:
+        return None  # the panel isn't where it should be
+    left, top = (start - 53) * k, name.center[1] + 11 * k
+
+    def count(box: tuple[int, int, int, int]) -> dict[str, int]:
+        found = dict.fromkeys(_GRADES, 0)
+        for y in range(box[1], box[3]):
+            for x in range(box[0], box[2]):
+                at = (round(left + x * k), round(top + y * k))
+                if not (0 <= at[0] < im.width and 0 <= at[1] < im.height):
+                    continue
+                pixel = im.getpixel(at)[:3]
+                near = {g: math.dist(pixel, colour) for g, colour in _GRADES.items()}
+                grade = min(near, key=near.get)
+                if near[grade] <= _GRADE_TOL:
+                    found[grade] += 1
+        return found
+
+    letter = count((3, 6, 12, 17))
+    grade = max(letter, key=letter.get)
+    if letter[grade] < _LETTER_PX:
+        return None
+    return grade + ("+" if count((14, 13, 18, 18))[grade] >= _PLUS_PX else "")
 
 
 def named(name: str, names: tuple[str, ...] | list[str]) -> bool:
@@ -98,11 +142,14 @@ def waiting(team: list[Card], keep: tuple[str, ...]) -> list[str]:
 def plan_keep(team: list[Card], bench: list[Card], keep: tuple[str, ...]) -> tuple[Card, int] | None:
     """Put a kept miscrit back on the team: (bench card, slot index), or None. The first
     name in keep that's on this page takes the first of slots 2-4 that holds no kept
-    miscrit; slot 1 is the fighter and never changes. Leave maxed miscrits out of keep."""
+    miscrit; slot 1 is the fighter and never changes. Of several copies on the page, the best
+    rated one goes in. Leave maxed miscrits out of keep."""
     if len(team) != len(TEAM_DROP):  # a name not read would shift the slot numbers
         return None
     free = [i for i, c in enumerate(team) if i > 0 and not named(c.name, keep)]
-    card = next((c for k in waiting(team, keep) for c in bench if named(c.name, (k,))), None)
+    rank = lambda c: BEST_FIRST.index(c.rating) if c.rating in BEST_FIRST else len(BEST_FIRST)  # noqa: E731
+    copies = next((found for k in waiting(team, keep) if (found := [c for c in bench if named(c.name, (k,))])), [])
+    card = min(copies, key=rank, default=None)
     return (card, free[0]) if card and free else None
 
 
@@ -199,8 +246,9 @@ def settled(lines: list[Line], width: int) -> bool:
     return not any(re.search(r"drag here|replace", ln.text, re.I) for ln in lines)
 
 
-def cards(lines: list[Line], width: int, height: int) -> tuple[list[Card], list[Card]]:
-    """(team, bench on this page), each card with its level and the point to drag it by."""
+def cards(lines: list[Line], width: int, height: int, im: Image.Image | None = None) -> tuple[list[Card], list[Card]]:
+    """(team, bench on this page), each card with its level, the point to drag it by and,
+    given the screenshot, its rating."""
     def is_name(ln: Line) -> bool:
         text = ln.text.strip()
         if text.lower() in _NOT_NAMES or MAX_LEVEL_TEXT.match(text):
@@ -212,11 +260,12 @@ def cards(lines: list[Line], width: int, height: int) -> tuple[list[Card], list[
         if not is_name(ln):
             continue
         xp, maxed = _xp_max(lines, ln), _maxed(lines, ln)
+        rating = read_rating(im, ln) if im else None
         if _TEAM_NAMES[0] * height <= ln.y <= _TEAM_NAMES[1] * height:
             level, options = (LEVEL_CAP, frozenset({LEVEL_CAP})) if maxed else (_level(xp), level_options(xp))
-            team.append(Card(ln.text.strip(), level, ln.x + 27, 0.341 * height, options, maxed))
+            team.append(Card(ln.text.strip(), level, ln.x + 27, 0.341 * height, options, maxed, rating))
         elif any(abs(ln.y - row * height) <= _ROW * height for row in _BENCH_ROWS):
-            bench.append(Card(ln.text.strip(), xp, ln.x + 22, ln.y + 21, maxed=maxed))
+            bench.append(Card(ln.text.strip(), xp, ln.x + 22, ln.y + 21, maxed=maxed, rating=rating))
     team.sort(key=lambda c: c.x)
     bench.sort(key=lambda c: (round(c.y / 40), c.x))  # reading order: row by row
     ceiling: float = MAX_LEVEL  # the bench is sorted by level, highest first
