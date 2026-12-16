@@ -35,11 +35,13 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-# The capture chance at full HP of an S+, for a common, a rare and an epic; an S is one more.
+# The capture chance at full HP of an S+, for a common, a rare and an epic, and how much more
+# the next ratings have. Our own catches fit: a rare at 21% was an A, one at 24% a B.
 # From players (steamcommunity.com/app/3628960/discussions/0/592899368055507530/). 414 reads
 # in our logs fit: no common was under 27, no rare under 17. Exotics and up show about 1%.
 TOP_CHANCES = (27, 17, 7)
-RATINGS = ("S+", "S")  # best first; the only two worth a second copy
+STEPS = {0: "S+", 1: "S", 3: "A+", 4: "A"}
+RATINGS = tuple(STEPS.values())  # best first; the ones worth a second copy
 
 
 def _rank(rating: str | None) -> int:
@@ -47,10 +49,10 @@ def _rank(rating: str | None) -> int:
 
 
 def rating_from_chance(chance: int, lowest: int) -> str | None:
-    """"S+" or "S" for a wild miscrit at full HP, else None. lowest is the species' lowest
+    """"S+", "S", "A+" or "A" for a wild miscrit at full HP, else None. lowest is the species' lowest
     chance so far: 27% is an S+ for a common, but a poor rare."""
     top = next((t for t in TOP_CHANCES if min(chance, lowest) >= t), None)
-    return RATINGS[chance - top] if top is not None and chance - top < len(RATINGS) else None
+    return STEPS.get(chance - top) if top is not None else None
 
 
 @dataclass
@@ -60,6 +62,7 @@ class State:
     damage: dict[str, dict[str, list[int]]] = field(default_factory=dict)
     damage_rules: int = DAMAGE_RULES
     chances: dict[str, int] = field(default_factory=dict)
+    evolved: dict[str, str] = field(default_factory=dict)  # "Wriggledon": "Weylani", as seen
     quests: list[dict] = field(default_factory=list)
     totals: dict[str, int] = field(default_factory=dict)
     collection_read: str | None = None  # when a scan last reached the end of the list
@@ -128,12 +131,16 @@ class State:
             entry["rating"] = rating
 
     def upgrade(self, name: str, rating: str | None) -> bool:
-        """Is this an S or S+ that beats every copy whose rating is known, in any form? An S
-        Dark Quirk is no use next to an S+ Dark Subterhuge. With none known, it's worth it."""
+        """Is this an A or better that beats every copy whose rating is known, in any form? An S
+        Dark Quirk is no use next to an S+ Dark Subterhuge. With none known, only an S or S+
+        is worth it."""
         line = (name, *later_forms(name))
         known = [c["rating"] for c in self.captured if named(c["name"], line)]
         known += [entry.get("rating") for owned, entry in self.owned.items() if named(owned, line)]
-        return rating in RATINGS and all(_rank(rating) < _rank(k) for k in known if k)
+        known = [k for k in known if k]
+        if not known:
+            return rating in ("S+", "S")
+        return rating in RATINGS and all(_rank(rating) < _rank(k) for k in known)
 
     # -- battle -------------------------------------------------------------------------
 

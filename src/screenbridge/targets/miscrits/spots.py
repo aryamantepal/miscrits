@@ -70,6 +70,13 @@ def candidates(png: bytes, player: tuple[float, float]) -> list[tuple[float, flo
     return sorted(found, key=lambda p: (p[0] - px) ** 2 + (p[1] - py) ** 2)
 
 
+def _brown_ground(rgb: np.ndarray) -> bool:
+    """Is the area brown earth rather than grass? By the median pixel of the middle."""
+    h, w = rgb.shape[:2]
+    r, g, b = np.median(rgb[h // 8 : h * 7 // 8 : 4, w // 10 : w * 9 // 10 : 4].reshape(-1, 3), axis=0)
+    return r > g + 20 and g > b
+
+
 def objects(png: bytes, player: tuple[float, float]) -> list[tuple[float, float]]:
     """Anything small that isn't green, nearest the player first: stumps, and also rocks, logs,
     chopped wood, flowers and glowing spots, which can be searched too (Hidden Forest,
@@ -79,7 +86,12 @@ def objects(png: bytes, player: tuple[float, float]) -> list[tuple[float, float]
     height, width = rgb.shape[:2]
     r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     glow = (g > 205) & (b > 150) & (g - r > 25)
-    mask = ((g - np.maximum(r, b) < 8) & (rgb.max(axis=2) > 95)) | glow
+    if _brown_ground(rgb):
+        # Mount Gemma: everything is brown earth and rock, so plants are what stands out, and
+        # the pale tops of mushrooms and stones.
+        mask = (g - r > 4) | ((r > 180) & (g > 125) & (r - g < 70)) | ((np.abs(r - b) < 22) & (r > 95)) | glow
+    else:
+        mask = ((g - np.maximum(r, b) < 8) & (rgb.max(axis=2) > 95)) | glow
     rows, cols = height // CELL, width // CELL
     grid = mask[: rows * CELL, : cols * CELL].reshape(rows, CELL, cols, CELL).mean(axis=(1, 3)) >= MIN_FILL
     px, py = player

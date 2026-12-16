@@ -70,12 +70,14 @@ MAX_LOST = 8  # reads in a row with no known view during a healing trip
 MAX_REPEAT = 6  # the same action on the same screen this many times in a row: stuck
 MARGIN = 1.25  # a hit can do this much more than its average
 WEAK = 15  # an ability averaging under this everywhere isn't worth measuring per enemy
+HP_LOOKS = 3  # this many more looks at a wanted enemy's unread HP before playing on without it
 MAX_REFUSED = 12  # this many refused clicks in a row: the guard won't let play go on
 KEEP_SWAPS = 6  # most swaps per run that put kept miscrits back, in case a drop doesn't take
 LEVEL_WAITS = 2  # reads to wait for a Level Up card's text to stop zooming in
 OPEN_WAIT_S = 3.0  # after opening a panel from the overworld, wait this long before trying again
 MAX_NO_SPOT = 20  # fruitless searches in a row: something covers the map, or the player is stuck
 NO_TRAIN_TRIES = 3
+TRAIN_EVERY = 8  # wins between visits to Train that happen whatever the summary says
 SPOT_TRIES = 10  # candidates hovered per search attempt
 STEPS_PER_BATTLE = 60  # the default step limit; a battle took about 20 steps in the logs
 UNKNOWN_DISMISS_AFTER = 3  # unread screens in a row before trying their one plain button
@@ -97,6 +99,7 @@ class Config:
     capture_at: int = 80
     scan: bool = True  # read the whole collection on the first Train panel visit
     rotate: bool = False  # swap low-level miscrits into team slots 2-4 (see team.py)
+    best: bool = False  # fill team slots the kept miscrits leave free: two elements first, then S+ to A
     keep: tuple[str, ...] = ()  # put these back on the team, and keep them until LEVEL_CAP
     skip: tuple[str, ...] = ()  # never swap these in (lower forms of lines owned evolved)
     claim: bool = True  # claim finished story chapters' rewards on the Questboard (free)
@@ -142,6 +145,7 @@ class Memory:
     unknown: int = 0  # unread screens in a row
     in_battle: bool = False
     capture_used: bool = False
+    hp_looks: int = 0  # looks in a row at a wanted enemy whose HP couldn't be read
     prize: str | None = None  # the S or S+ rating of this battle's enemy, if it beats the owned copy
     card_noted: bool = False  # this battle's Captured! card is already counted
     idle_at: float = 0.0  # when the current row of idle, refused, repeated or lost steps began
@@ -149,6 +153,7 @@ class Memory:
     repeat_at: float = 0.0
     lost_at: float = 0.0
     train_check: bool = False
+    training: str | None = None  # the row clicked in the Train panel, to notice an evolution
     train_at: float | None = None  # when the map first showed without a readable Train button
     no_train: int = 0
     last_move: dict | None = None
@@ -250,7 +255,7 @@ class Agent:
     def _loop(self) -> None:
         self.mem.started = self.clock()
         self.mem.train_check = self.config.scan  # open Train first: read the collection
-        self.mem.rotate_check = self.config.rotate or bool(self.config.keep)
+        self.mem.rotate_check = self.config.rotate or self.config.best or bool(self.config.keep)
         self.mem.quest_check = self.config.claim
         self.state.count("runs")
         self.notify("Miscrits bot started", self._plan())
@@ -410,14 +415,17 @@ class Agent:
             self.mem.trained += 1
             self.state.count("trained")
             self.mem.train_clicked = False
-            self.mem.rotate_check = self.config.rotate or bool(self.config.keep)  # it may have outgrown the bench
+            self.mem.rotate_check = self.config.rotate or self.config.best or bool(self.config.keep)  # it may have outgrown the bench
         up = S.level_up(screen)
         if up:
             name, raw = up
+            old, self.mem.training = self.mem.training, None
+            if old and not T.named(old, (name,)) and difflib.SequenceMatcher(None, old, name).ratio() < 0.8:
+                self.state.evolved[old] = name
             level = S.read_level(raw, self.state.level(name))
             if level is not None:
                 self.state.saw(name, level)
-                if level >= T.LEVEL_CAP and self.config.keep:
+                if level >= T.LEVEL_CAP and (self.config.keep or self.config.best):
                     self.mem.rotate_check = True  # its slot can go to the next kept miscrit
                 # One card per training, shown for a few reads; two Mechs can both reach 3.
                 if self.mem.leveled_for != self.mem.trained:
@@ -505,7 +513,8 @@ class Agent:
         # Decided on the frame Continue is clicked on, the last one. A run's first visit
         # also reads the collection, so that one always happens.
         if self.mem.scanned or not self.config.scan:
-            self.mem.train_check = not S.nothing_to_train(screen)
+            # and every few wins anyway, in case READY TO TRAIN went unread
+            self.mem.train_check = not S.nothing_to_train(screen) or self.mem.wins % TRAIN_EVERY == 0
 
     def on_lose(self, screen: S.Screen, shot: Capture) -> None:
         if self.mem.in_battle:
@@ -556,7 +565,8 @@ class Agent:
         ready = S.ready_rows(screen)
         if ready:  # re-read this page after each one: training re-sorts the list
             x, y = _clear_point(screen, ready[0])
-            self.click(x, y, f"{ready[0].text} (ready to train)")
+            if self.click(x, y, f"{ready[0].text} (ready to train)"):
+                self.mem.training = ready[0].text.strip()
             return
         if self.mem.sweep and self._next_page(screen, rows):
             return
@@ -604,6 +614,8 @@ class Agent:
             team, bench = T.cards(screen.lines, screen.width, screen.height, im.convert("RGB"))
         for card in team + bench:
             self.state.rated(card.name, card.rating)
+            if card.maxed:
+                self.state.saw(card.name, T.LEVEL_CAP)
         reads = [mem.team_reads.setdefault((i, c.name), []) for i, c in enumerate(team)]
         for read, card in zip(reads, team, strict=True):
             read.append(card.options)
@@ -649,10 +661,31 @@ class Agent:
     def _keep(self) -> tuple[str, ...]:
         """The kept miscrits that still earn XP."""
         done = self.mem.maxed
-        return tuple(
+        keep = tuple(
             k for k in self._family()
             if k not in done and self.state.level(k) != T.LEVEL_CAP and not self._outgrown(k)
         )  # fmt: skip
+        return keep + self._next_best(keep) if self.config.best else keep
+
+    def _next_best(self, keep: tuple[str, ...]) -> tuple[str, ...]:
+        """Who takes the team slots the kept miscrits leave free: see team.worth. Never a second
+        form or copy of a line that's kept, maxed or fighting."""
+        taken = {T.line_of(k) for k in keep}
+        free = len(T.TEAM_DROP) - 1 - len(taken)
+        rated = {c["name"]: c["rating"] for c in self.state.captured}
+        ranked = []
+        for name, entry in self.state.owned.items():
+            if (entry.get("level") or 0) >= T.LEVEL_CAP or T.named(name, tuple(self.mem.maxed) + (self.mem.fighter or "",)):
+                taken.add(T.line_of(name))
+            elif key := T.worth(name, entry.get("rating") or rated.get(name), entry.get("level")):
+                ranked.append((key, name))
+        picked: list[str] = []
+        for _, name in sorted(ranked):
+            first = T.line_of(name)
+            if len(picked) < free and not difflib.get_close_matches(first, taken, n=1, cutoff=0.88):
+                taken.add(first)
+                picked.append(name)
+        return tuple(n for p in picked for n in self._forms(p))
 
     def _outgrown(self, name: str) -> bool:
         """Its final form is already owned at the level cap (a Dark Quirk, with a level 35 Dark
@@ -665,7 +698,15 @@ class Agent:
     def _family(self) -> tuple[str, ...]:
         """The kept names, each with what it evolves into: at level 30 Wriggledon became
         Weylani, and a miscrit nobody named went to the bench."""
-        return tuple(dict.fromkeys(n for k in self.config.keep for n in (k, *T.later_forms(k))))
+        return tuple(dict.fromkeys(n for k in self.config.keep for n in self._forms(k)))
+
+    def _forms(self, name: str) -> tuple[str, ...]:
+        """name and what it evolves into: from the table, and as seen in Level Up cards."""
+        forms = [name, *T.later_forms(name)]
+        for old, new in self.state.evolved.items():  # in the order they were seen
+            if T.named(old, forms) and new not in forms:
+                forms.append(new)
+        return tuple(forms)
 
     def _swap(self, screen: S.Screen, team: list[T.Card], card: T.Card, slot: int) -> bool:
         out = team[slot]
@@ -702,6 +743,9 @@ class Agent:
         self._note_hp(b)
         self._record_damage(b)
         self._note_rating(b)
+        if self._hp_unread(b):
+            self.wait("the enemy's HP isn't read yet")
+            return
         # The 4th ability can sit where the overworld has Get Miscrits. The guard refuses it
         # there, so leave it off the menu instead of asking again and again.
         abilities = {
@@ -969,6 +1013,15 @@ class Agent:
             and self.state.collection_read is not None  # else a "new" species may be owned
         )
 
+    def _hp_unread(self, b: dict) -> bool:
+        """Look again before choosing on a wanted enemy with unread HP: _hunt would use up the one
+        free capture at any chance. An Opigum's 56% went that way on "7V/115" (gemma-2)."""
+        if b["enemy_hp"] or not self._wanted(b) or self._may_capture(b):
+            self.mem.hp_looks = 0
+            return False
+        self.mem.hp_looks += 1
+        return self.mem.hp_looks <= HP_LOOKS
+
     def _note_rating(self, b: dict) -> None:
         """At full HP the capture chance gives the rating away."""
         hp, name, chance = b["enemy_hp"], b["enemy"], b["capture_chance"]
@@ -1011,6 +1064,7 @@ class Agent:
                 self.mem.no_heal = True
         self.mem.in_battle = True
         self.mem.capture_used = False
+        self.mem.hp_looks = 0
         self.mem.prize, self.mem.card_noted = None, False
         self.mem.last_move = None
         self.mem.search = None

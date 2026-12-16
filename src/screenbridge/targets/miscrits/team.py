@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from PIL import Image
 
 from ...ocr import Line
-from .evolutions import LINES, VARIANTS
+from .evolutions import DUAL, LINES, VARIANTS
 from .screen import MAX_LEVEL_TEXT
 
 MARGIN = 2  # swap only for a bench miscrit at least this many levels below a team member
@@ -122,6 +122,24 @@ def later_forms(name: str) -> tuple[str, ...]:
         if named(name, (variant + form,))
     ]
     return found[0] if len(found) == 1 else ()
+
+
+def line_of(name: str) -> str:
+    """One name for every form of a miscrit: its first form, or itself if the line is unknown."""
+    variant = next((f"{v} " for v in VARIANTS if name.casefold().startswith(f"{v} ".casefold())), "")
+    found = {variant + line[0] for line in LINES for form in line if named(name, (variant + form,))}
+    return found.pop() if len(found) == 1 else name
+
+
+def worth(name: str, rating: str | None, level: int | None) -> tuple | None:
+    """Sort key for who to train next, best first, or None for not worth it. The user's order
+    (2026-12-16): two elements, then S+ to A, Blighted ones before others of the same rating."""
+    first = line_of(name)
+    dual = any(named(first.removeprefix(f"{v} "), DUAL) for v in ("", *VARIANTS))
+    if not dual and rating not in BEST_FIRST[:4]:
+        return None
+    rank = BEST_FIRST.index(rating) if rating in BEST_FIRST else len(BEST_FIRST)
+    return (not dual, rank, not name.startswith("Blighted"), -(level or 0))
 
 
 def note_best(best: dict[str, int], seen: list[Card]) -> None:

@@ -1,7 +1,7 @@
 import pytest
 
 from screenbridge.bridge import Bridge
-from screenbridge.control import AWAY_S, STILL_S, Hold, HeldUp, StopRequested
+from screenbridge.control import AWAY_S, MOUSE_NOTE, STILL_S, Hold, HeldUp, StopRequested, note_file
 
 
 class World:
@@ -90,3 +90,12 @@ def test_input_planned_before_a_pause_is_dropped(tmp_path, monkeypatch):
     w.at = (400.0, 400.0)
     with pytest.raises(HeldUp):
         bridge.click(1, 1)
+
+
+def test_the_panel_is_told_when_the_bot_waits_for_the_mouse(tmp_path):
+    w = World(tmp_path)
+    w.at = (400.0, 400.0)
+    seen = []
+    w.script[1] = lambda: seen.append(note_file(w.hold.path).read_text())
+    assert w.hold.wait() is True
+    assert seen == [MOUSE_NOTE] and not note_file(w.hold.path).exists()

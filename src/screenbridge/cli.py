@@ -102,6 +102,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="keep team slots 2-4 filled with your lowest-level miscrits, so all of them level up",
     )  # fmt: skip
     play.add_argument(
+        "--best", action="store_true",
+        help="fill team slots 2-4 that --keep leaves free with your best miscrits under the level cap: two elements "
+        "first, then S+ to A. Never a second copy or form",
+    )  # fmt: skip
+    play.add_argument(
         "--keep", type=_names, default=(), metavar="NAMES",
         help="comma-separated miscrits to put back on the team (slots 2-4) and never swap out",
     )  # fmt: skip
@@ -203,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
                 config = Config(
                     model=args.model, vision=args.vision, battles=args.battles if args.battles is not None else 0 if args.minutes else 3, minutes=args.minutes,
                     max_steps=args.max_steps, capture=not args.no_capture, capture_at=args.capture_at,
-                    scan=not args.no_scan, rotate=args.rotate, keep=args.keep, skip=args.skip,
+                    scan=not args.no_scan, rotate=args.rotate, best=args.best, keep=args.keep, skip=args.skip,
                     claim=not args.no_claim, heal_at=args.heal_at, dry_run=args.dry_run,
                     run_dir=args.run_dir or default_run_dir(),
                     state_path=state, notify=args.notify, notify_every=args.notify_every,
