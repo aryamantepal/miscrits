@@ -154,7 +154,7 @@ class Atlas:
 
     def locate(self, png: bytes) -> Where | None:
         """Where the player stands, or None if no known view overlaps this one enough.
-        A forest position far from the known ones joins the atlas."""
+        An outdoor position far from the known ones joins the atlas."""
         view = Node("", 0, 0, gray(png))
         last = self.last
 
@@ -176,7 +176,7 @@ class Atlas:
             return None
         place, x, y = found
         i = self.nearest(place, x, y)
-        if place == FOREST and (self.nodes[i].x - x) ** 2 + (self.nodes[i].y - y) ** 2 > NODE_PX**2:
+        if place not in (KINGDOM, TEMPLE) and (self.nodes[i].x - x) ** 2 + (self.nodes[i].y - y) ** 2 > NODE_PX**2:
             self.nodes.append(Node(place, x, y, view.view))
             came_from = last.node if last and last.place == place else i
             i = len(self.nodes) - 1

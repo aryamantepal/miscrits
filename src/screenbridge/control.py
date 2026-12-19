@@ -52,6 +52,7 @@ class Hold:
         self.clock, self.sleep, self.say = clock, sleep, say
         self.seen_front = False  # until then the bridge may bring the game up: the run was just started
         self.rested: tuple[float, float] | None = None
+        self.resumed = False  # a pause ended: the person may have changed things in the game
         self.set("run")
 
     def set(self, word: str) -> None:
@@ -76,6 +77,7 @@ class Hold:
             self.say("     paused: press Resume on the panel to go on")
             while (word := self.word()) == "pause":
                 self.sleep(POLL_S)
+            self.resumed = True
             self.seen_front = False  # Resume was pressed: the game may come up again
             self.rested = self.cursor()
             self.say("     resumed" if word != "stop" else "     stopping")

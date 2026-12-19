@@ -18,7 +18,7 @@ Subterhuge owned). The game shows no evolution lines, so those come in as skip n
 import difflib
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from PIL import Image
@@ -140,6 +140,49 @@ def worth(name: str, rating: str | None, level: int | None) -> tuple | None:
         return None
     rank = BEST_FIRST.index(rating) if rating in BEST_FIRST else len(BEST_FIRST)
     return (not dual, rank, not name.startswith("Blighted"), -(level or 0))
+
+
+def free_slots(team: list[Card], capped: Iterable[str], line: Callable[[str], str] = line_of) -> list[int]:
+    """Slots 2-4 (as indexes) whose XP is wasted: at the level cap, or another copy or form of a
+    line that's at the cap (capped) or already on the team. Of two on the team, the higher
+    level stays."""
+    taken, free = [*capped, line(team[0].name)], []
+    for i, c in sorted(enumerate(team[1:], 1), key=lambda p: -(p[1].level or 0)):
+        if c.maxed or named(line(c.name), taken):
+            free.append(i)
+        else:
+            taken.append(line(c.name))
+    return sorted(free)
+
+
+def best_card(
+    bench: list[Card], taken: Iterable[str], first: tuple[str, ...] = (), line: Callable[[str], str] = line_of
+) -> Card | None:
+    """The bench card to train next: the names in first, in order, then by worth. Never one at
+    the cap, or of a line in taken."""
+    taken, ranked = list(taken), []
+    for i, c in enumerate(bench):
+        if c.maxed or (c.level or 0) >= LEVEL_CAP or named(line(c.name), taken):
+            continue
+        asked = next((n for n, k in enumerate(first) if named(line(c.name), (line(k),))), None)
+        value = worth(c.name, c.rating, c.level)
+        if asked is not None:
+            ranked.append(((0, asked, *(value or (True, len(BEST_FIRST) + 1, True, 0))), i))
+        elif value:
+            ranked.append(((1, 0, *value), i))
+    return bench[min(ranked)[1]] if ranked else None
+
+
+def further_copy(card: Card, bench: list[Card], line: Callable[[str], str] = line_of) -> Card | None:
+    """Another copy or form of card on the bench that's further along and rated no worse: the
+    one to train instead. A level 7 Nessy was trained with a level 27 Cryptile on the bench."""
+    rank = lambda c: BEST_FIRST.index(c.rating) if c.rating in BEST_FIRST else len(BEST_FIRST)  # noqa: E731
+    copies = [
+        c for c in bench
+        if not c.maxed and c.level and card.level and c.level > card.level + MARGIN
+        and rank(c) <= rank(card) and named(line(c.name), (line(card.name),))
+    ]  # fmt: skip
+    return max(copies, key=lambda c: c.level, default=None)
 
 
 def note_best(best: dict[str, int], seen: list[Card]) -> None:

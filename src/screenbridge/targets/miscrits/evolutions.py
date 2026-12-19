@@ -20,6 +20,9 @@ DUAL = (
 LINES: tuple[tuple[str, ...], ...] = (
     # Not in the table; seen in the game on 2026-12-14. The line's other forms are unknown.
     ("Ancestrike", "Kingly"),
+    # Seen on 2026-12-16; their last forms are unknown.
+    ("Defilio", "Vit"),
+    ("Opigum", "Carrion", "Hoggus"),
     # From the table.
     ("Flowerpiller", "Chrysaleaf", "Bloombug", "Fairyblossom"),
     ("Weevern", "Beeblebud", "Balaurise", "Serpasoar"),
