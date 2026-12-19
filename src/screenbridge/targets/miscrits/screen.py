@@ -201,6 +201,15 @@ def level_up(screen: Screen) -> tuple[str, str] | None:
     return None
 
 
+def evolved(screen: Screen) -> str | None:
+    """The old name from "Defilio has Evolved!". The card doesn't say the new one."""
+    for ln in screen.find_all(r"has evolved"):
+        m = re.match(r"^(.+?) has evolved", ln.text.strip(), re.IGNORECASE)
+        if m:
+            return m.group(1)
+    return None
+
+
 _DIGITS = str.maketrans({"S": "5", "s": "5", "O": "0", "o": "0", "l": "1", "I": "1", "|": "1", "B": "8"})
 
 

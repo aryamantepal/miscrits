@@ -99,3 +99,12 @@ def test_the_panel_is_told_when_the_bot_waits_for_the_mouse(tmp_path):
     w.script[1] = lambda: seen.append(note_file(w.hold.path).read_text())
     assert w.hold.wait() is True
     assert seen == [MOUSE_NOTE] and not note_file(w.hold.path).exists()
+
+
+def test_a_resume_is_noted_so_the_team_is_checked_again(tmp_path):
+    w = World(tmp_path)
+    w.hold.set("pause")
+    w.script[5] = lambda: w.hold.set("run")
+    assert not w.hold.resumed
+    w.hold.wait()
+    assert w.hold.resumed

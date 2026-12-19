@@ -42,6 +42,8 @@ from . import spots
 from . import team as T
 from . import travel
 from .guard import BUTTON_MARGIN, in_no_click_zone
+from .roam import FOLDER as ROAM_FOLDER, HOME, MAX_HOPS, Roam, apart
+from .travel import Where
 from .runlog import RunLog
 from .state import State
 
@@ -72,6 +74,9 @@ MARGIN = 1.25  # a hit can do this much more than its average
 WEAK = 15  # an ability averaging under this everywhere isn't worth measuring per enemy
 HP_LOOKS = 3  # this many more looks at a wanted enemy's unread HP before playing on without it
 MAX_REFUSED = 12  # this many refused clicks in a row: the guard won't let play go on
+ROAM_HP = 60  # under this percent of its HP the fighter goes back to the first clearing
+HOME_PX = 450  # this near to the first clearing is home
+TEAM_LOOKS = 3  # tries at anything in My Miscrits that doesn't read or take
 KEEP_SWAPS = 6  # most swaps per run that put kept miscrits back, in case a drop doesn't take
 LEVEL_WAITS = 2  # reads to wait for a Level Up card's text to stop zooming in
 OPEN_WAIT_S = 3.0  # after opening a panel from the overworld, wait this long before trying again
@@ -93,6 +98,7 @@ class Config:
     vision: bool = False
     battles: int = 3  # 0: no limit
     minutes: float | None = None  # stop at the first overworld screen after this long
+    roam: int = 0  # on Mount Gemma, walk to new ground after this many wins; 0: never
     heal_at: int = 0  # go to the healer when the fighter is under this percent of its HP; 0: never
     max_steps: int | None = None  # None: STEPS_PER_BATTLE per battle, or none if battles is 0
     capture: bool = True
@@ -134,6 +140,17 @@ class Memory:
     team_dropped: bool = False  # a swap is on the panel, waiting for Save
     team_reads: dict = field(default_factory=dict)  # (slot, name) -> level options per read
     team_best: dict = field(default_factory=dict)  # name -> best level read this visit
+    team_names: list[str] = field(default_factory=list)  # slots 1-4 at the last look
+    team_bench: dict = field(default_factory=dict)  # bench page -> its cards, this visit
+    team_want: list = field(default_factory=list)  # (card, slot) swaps to make, best first
+    team_hands: bool = True  # My Miscrits may be on any page: the agent didn't open it, or somebody used the mouse
+    team_scanned: bool = False  # the whole bench was read this run
+    team_short: int = 0  # looks at My Miscrits with a team name unread
+    team_stuck: int = 0  # looks at a bench page that didn't change
+    team_tries: int = 0  # swaps in a row that changed nothing
+    team_look: tuple | None = None  # the team at the last swap
+    team_settled: tuple | None = None  # a team the bench has nobody better for
+    evolving: str | None = None  # who the last Level Up card said evolved
     keep_swaps: int = 0  # swaps that put a kept miscrit back, this run
     keep_more: bool = False  # a kept miscrit just went back: look for the next one
     leveled_for: int = -1  # the training whose level-up has been logged
@@ -174,6 +191,10 @@ class Memory:
     fighter: str | None = None  # who opens the battles
     hp: tuple[int, int] | None = None  # the fighter's, as last read
     hurt: bool = False  # go and heal before the next battle
+    roaming: str | None = None  # "out" to new ground or "home", while walking
+    roam_wins: int = 0  # wins when this patch was reached
+    roam_at: Any = None  # travel.Where at the last look
+    roam_hops: int = 0
     trip: str | None = None  # "to heal" or "back", while away from the search spots
     trip_home: tuple[int, int] | None = None  # the forest position to come back to
     here: Any = None  # travel.Where at the last overworld read
@@ -220,6 +241,7 @@ class Agent:
         state: State | None = None,
         notify: Callable[[str, str, Path | None], list[str]] | None = None,
         atlas: travel.Atlas | None = None,
+        roam: Roam | None = None,
     ):
         self.bridge = bridge
         self.config = config
@@ -231,6 +253,7 @@ class Agent:
         self.state = state if state is not None else State.load(config.state_path)
         self._notify = notify
         self.atlas = atlas
+        self.roam = roam
         self.mem = Memory()
         self.log = RunLog(config.run_dir)
         self.entry: dict = {}
@@ -268,6 +291,12 @@ class Agent:
                 return
             self.entry = {}
             shot = self.bridge.screenshot()
+            hold = getattr(self.bridge, "hold", None)
+            if hold and hold.resumed:  # the team may be another one now, with nobody left to train
+                hold.resumed = False
+                self.mem.rotate_check = self.config.rotate or self.config.best or bool(self.config.keep)
+                self.mem.train_check, self.mem.team_settled, self.mem.search = True, None, None
+                self.mem.team_hands, self.mem.team_want = True, []
             screen = S.classify(self.read(shot.png), shot.width, shot.height)
             self.mem.idle = self.mem.idle + 1 if screen.state in ("unknown", "loading") else 0
             if self.mem.idle == 1:
@@ -277,6 +306,7 @@ class Agent:
                 getattr(self, f"on_{screen.state}")(screen, shot)
             except HeldUp as exc:  # look again: the screen may have changed meanwhile
                 self.entry = {"action": "wait", "why": str(exc)}
+                self.mem.team_hands = True
                 self.mem.idle = self.mem.refused = self.mem.lost = 0
                 self.mem.repeat = (None, 0)
                 self.mem.search = None
@@ -416,6 +446,12 @@ class Agent:
             self.state.count("trained")
             self.mem.train_clicked = False
             self.mem.rotate_check = self.config.rotate or self.config.best or bool(self.config.keep)  # it may have outgrown the bench
+        evolved = S.evolved(screen)
+        if evolved:
+            self.mem.evolving, self.mem.training = evolved, None
+            if self.mem.leveled_for != self.mem.trained:
+                self.mem.leveled_for = self.mem.trained
+                self.mem.levels.append(f"{evolved} evolved")
         up = S.level_up(screen)
         if up:
             name, raw = up
@@ -616,6 +652,9 @@ class Agent:
             self.state.rated(card.name, card.rating)
             if card.maxed:
                 self.state.saw(card.name, T.LEVEL_CAP)
+        if self.config.best:
+            self._best_team(screen, team, bench)
+            return
         reads = [mem.team_reads.setdefault((i, c.name), []) for i, c in enumerate(team)]
         for read, card in zip(reads, team, strict=True):
             read.append(card.options)
@@ -665,27 +704,125 @@ class Agent:
             k for k in self._family()
             if k not in done and self.state.level(k) != T.LEVEL_CAP and not self._outgrown(k)
         )  # fmt: skip
-        return keep + self._next_best(keep) if self.config.best else keep
+        return keep
 
-    def _next_best(self, keep: tuple[str, ...]) -> tuple[str, ...]:
-        """Who takes the team slots the kept miscrits leave free: see team.worth. Never a second
-        form or copy of a line that's kept, maxed or fighting."""
-        taken = {T.line_of(k) for k in keep}
-        free = len(T.TEAM_DROP) - 1 - len(taken)
-        rated = {c["name"]: c["rating"] for c in self.state.captured}
-        ranked = []
-        for name, entry in self.state.owned.items():
-            if (entry.get("level") or 0) >= T.LEVEL_CAP or T.named(name, tuple(self.mem.maxed) + (self.mem.fighter or "",)):
-                taken.add(T.line_of(name))
-            elif key := T.worth(name, entry.get("rating") or rated.get(name), entry.get("level")):
-                ranked.append((key, name))
-        picked: list[str] = []
-        for _, name in sorted(ranked):
-            first = T.line_of(name)
-            if len(picked) < free and not difflib.get_close_matches(first, taken, n=1, cutoff=0.88):
-                taken.add(first)
-                picked.append(name)
-        return tuple(n for p in picked for n in self._forms(p))
+    def _line(self, name: str) -> str:
+        """The first form of name's line: from the table, and as seen in the game."""
+        for _ in self.state.evolved:
+            old = next((o for o, n in self.state.evolved.items() if T.named(name, (n,)) and not T.named(name, (o,))), None)
+            if old is None:
+                break
+            name = old
+        return T.line_of(name)
+
+    def _note_evolved(self, team: list[T.Card]) -> None:
+        """The Level Up card says who evolved, not into what: that's the one slot whose name
+        changed. Defilio became Vit at level 10 and was benched as a stranger (overnight-3)."""
+        names = [c.name for c in team]
+        old, before = self.mem.evolving, self.mem.team_names
+        self.mem.evolving, self.mem.team_names = None, names
+        if not old or len(before) != len(names):
+            return
+        changed = [(was, now) for was, now in zip(before, names, strict=True) if not T.named(now, (was,))]
+        if len(changed) == 1 and T.named(changed[0][0], (old,)):
+            self.state.evolved[changed[0][0]] = changed[0][1]
+            self.say(f"     {changed[0][0]} evolved into {changed[0][1]}")
+
+    def _best_team(self, screen: S.Screen, team: list[T.Card], bench: list[T.Card]) -> None:
+        """--best: a miscrit stays on the team until it's at the level cap. Then the whole bench is
+        read, and the best card on it takes the slot. It goes by the cards on screen, since the
+        remembered names include forms that have evolved away: those held slots 3 and 4 for 5
+        hours while the miscrits in them earned nothing (overnight-3, 2026-12-16)."""
+        mem = self.mem
+
+        def close(why: str, again: bool = False) -> None:
+            if self.click(*screen.at(*T.CLOSE), f"close My Miscrits ({why})"):
+                mem.keep_more = again
+                self._team_done()
+
+        if mem.team_hands:
+            # Left on page 3 by hand, it hid Cryptile on page 1, and a level 6 Squibee was
+            # picked (2026-12-16). Opened afresh, the list starts at page 1.
+            mem.team_hands = False
+            close("it may be on any page: starting over", again=True)
+            return
+        if len(team) != len(T.TEAM_DROP):  # a name not read would shift the slot numbers
+            mem.team_short += 1
+            if mem.team_short <= TEAM_LOOKS:
+                self.wait("not all four team names read yet")
+            else:
+                close("the team can't be read")
+            return
+        self._note_evolved(team)
+        capped = [self._line(n) for n, e in self.state.owned.items() if (e.get("level") or 0) >= T.LEVEL_CAP]
+        free = T.free_slots(team, capped, self._line)
+        # Names asked for with --keep also take the slots of miscrits nobody asked for.
+        asked = [self._line(k) for k in self.config.keep]
+        there = [self._line(c.name) for c in team]
+        missing = [k for k in asked if not T.named(k, capped + there)]
+        soft = [i for i in range(1, len(team)) if i not in free and not T.named(there[i], asked)][: max(0, len(missing) - len(free))]
+        look = (tuple(c.name for c in team), len(mem.captured))
+        if not free and not soft and not mem.team_want and mem.team_scanned:
+            close("everyone on the team still earns XP")
+            return
+        if look == mem.team_settled:
+            close("nobody better on the bench")
+            return
+        want, slot = mem.team_want[0] if mem.team_want else (None, 0)
+        card = want and next(
+            (c for c in bench if T.named(c.name, (want.name,)) and c.level == want.level
+             and (c.rating is None or c.rating == want.rating)), None
+        )
+        mem.team_bench[mem.team_pages] = bench
+        shown = tuple(c.name for c in bench)
+        if not card:
+            if not T.last_page(screen.lines) and mem.team_pages < LIST_MAX_PAGES:
+                if shown != mem.team_seen:
+                    if self.click(*screen.at(*T.BENCH_NEXT), f"next bench page ({mem.team_pages + 1})"):
+                        mem.team_seen, mem.team_stuck = shown, 0
+                        mem.team_pages += 1
+                    return
+                if mem.team_stuck < TEAM_LOOKS:
+                    mem.team_stuck += 1
+                    self.wait("the next bench page isn't up yet")
+                    return
+            if want:
+                mem.team_want, mem.team_tries = [], mem.team_tries + 1
+                if mem.team_tries >= TEAM_LOOKS:
+                    mem.team_settled, mem.team_tries = look, 0
+                close(f"{want.name} wasn't found again")
+                return
+            taken = capped + [self._line(c.name) for i, c in enumerate(team) if i not in free]
+            cards = [c for page in mem.team_bench.values() for c in page]
+            for c in cards:  # a rating is missed now and then
+                c.rating = c.rating or self.state.owned.get(c.name, {}).get("rating")
+            mem.team_scanned = True
+            for i in [*free, *soft]:  # all the slots from one read of the bench
+                pick = T.best_card(cards, taken, self.config.keep, self._line)
+                if pick is None or i in soft and not T.named(self._line(pick.name), missing):
+                    break
+                mem.team_want.append((pick, i))
+                taken.append(self._line(pick.name))
+            for i in range(1, len(team)):  # the further trained copy is the one to finish
+                if i not in free and i not in [slot for _, slot in mem.team_want]:
+                    twin = T.further_copy(team[i], cards, self._line)
+                    if twin:
+                        mem.team_want.append((twin, i))
+            if not mem.team_want:
+                mem.team_settled = look
+                close("nobody better on the bench")
+                return
+            card, slot = mem.team_want[0]
+            if not any(c is card for c in bench):  # on an earlier page, and there's only a way forward
+                close(f"going back for {card.name}", again=True)
+                return
+        if self._swap(screen, team, card, slot):
+            mem.team_want = mem.team_want[1:]
+            mem.keep_more = True
+            mem.team_tries = mem.team_tries + 1 if look == mem.team_look else 0
+            mem.team_look = look
+            if mem.team_tries >= TEAM_LOOKS:  # the drops don't take
+                mem.team_settled, mem.team_tries = look, 0
 
     def _outgrown(self, name: str) -> bool:
         """Its final form is already owned at the level cap (a Dark Quirk, with a level 35 Dark
@@ -723,6 +860,7 @@ class Agent:
         self.mem.team_dropped = False
         self.mem.team_pages, self.mem.team_seen = 0, None
         self.mem.team_reads, self.mem.team_best = {}, {}
+        self.mem.team_bench, self.mem.team_short, self.mem.team_stuck = {}, 0, 0
 
     def on_battle(self, screen: S.Screen, shot: Capture) -> None:
         if not self.mem.in_battle:
@@ -795,6 +933,15 @@ class Agent:
     def on_overworld(self, screen: S.Screen, shot: Capture) -> None:
         mem = self.mem
         mem.in_battle = False
+        # Walking into someone opens their dialogue, which covers the map and stops all walking:
+        # the Cave Guard ended a run after 274 wins (day-3, 2026-12-16).
+        leave = screen.find(r"^leave$", (0.2, 0.2, 0.9, 0.7))
+        if leave:
+            if mem.search:
+                mem.cold.append(mem.search[:2])
+                mem.search = None
+            self.click_line(leave, "Leave (a dialogue)")
+            return
         if mem.train_check:
             button = screen.find(r"^train$", (0.3, 0.0, 0.6, 0.1))
             if button:
@@ -821,7 +968,8 @@ class Agent:
         mem.opened_at = None
         if mem.rotate_check:
             mem.opened_at = self.clock()
-            self.click(*screen.at(*T.OPEN), "My Miscrits (team rotation)")
+            if self.click(*screen.at(*T.OPEN), "My Miscrits (team rotation)"):
+                mem.team_hands = False
             if self.config.dry_run:
                 mem.rotate_check = False
             return
@@ -840,7 +988,48 @@ class Agent:
                 return
             mem.cold.append((x, y))  # no battle started: that spot is on cooldown
             mem.search = None
+        if self.roam and self._roam(shot):
+            return
         self._search(screen, shot)
+
+    def _roam(self, shot: Capture) -> bool:
+        """Walk to new ground every few wins, or back to the easy clearing when the fighter is
+        low. False to go on searching: there's nowhere to go, or this isn't Mount Gemma."""
+        mem, hp = self.mem, self.mem.hp
+        low = bool(hp) and 100 * hp[0] < ROAM_HP * hp[1]
+        if mem.roaming is None and not low and mem.wins - mem.roam_wins < self.config.roam:
+            return False
+        here = self.roam.locate(shot.png)
+        if here is None:
+            mem.roaming, mem.roam_wins = None, mem.wins
+            return False
+        self.entry["where"] = [here.place, here.x, here.y]
+        if low and mem.roaming != "home":
+            if apart(here, Where(here.place, *HOME, 0)) < HOME_PX:
+                mem.roaming, mem.roam_wins = None, mem.wins
+                return False
+            mem.roaming, mem.roam_hops, mem.roam_at = "home", 0, None
+            self.say("     low HP: walking back to the first clearing")
+        elif mem.roaming is None:
+            mem.roaming, mem.roam_hops, mem.roam_at = "out", 0, None
+        if mem.roam_at is None or apart(mem.roam_at, here) > 8:
+            mem.roam_at = here
+            self.wait("walking to another patch")
+            return True
+        self.roam.arrived(here)
+        there = mem.roaming == "out" and not self.roam.again and self.roam.is_new(here)
+        step = None
+        if not there and mem.roam_hops < MAX_HOPS:
+            step = self.roam.homeward(here) if mem.roaming == "home" else self.roam.outward(here)
+        if step is None:
+            self.roam.settle(here)
+            self.say(f"     now at {here.x}, {here.y} on the mountain")
+            mem.roaming, mem.roam_wins, mem.cold = None, mem.wins, []
+            return False
+        mem.roam_hops += 1
+        mem.roam_at = None
+        self.click(*step, f"the ground ({'back to the first clearing' if mem.roaming == 'home' else 'to new ground'})")
+        return True
 
     # -- the healing trip ---------------------------------------------------------------
 
@@ -1221,6 +1410,7 @@ class Agent:
         self.entry.update(action=f"explore: {key} x6", why="no search spot found nearby")
         if not self.config.dry_run:
             self.bridge.key([key] * 6, interval_ms=120)
+            self.entry.pop("refused", None)  # a spot under the panel was skipped, but this did go through
 
 
 def default_run_dir() -> Path:
@@ -1252,7 +1442,11 @@ def play(bridge: Bridge, config: Config) -> dict[str, Any]:
     atlas = None
     if config.heal_at:
         atlas = travel.Atlas(grown=config.state_path.parent / "atlas" if config.state_path else None)
-    agent = Agent(bridge, config, notify=notifier.send if config.notify else None, atlas=atlas)
+    roam = None
+    if config.roam:
+        grown = config.state_path.parent / "atlas-gemma" if config.state_path else None
+        roam = Roam(travel.Atlas(ROAM_FOLDER, grown=grown))
+    agent = Agent(bridge, config, notify=notifier.send if config.notify else None, atlas=atlas, roam=roam)
     if config.dry_run:
         return agent.run()
     bridge.hold, panel = control.start(bridge.window_name)

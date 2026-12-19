@@ -12,6 +12,7 @@ from screenbridge.ocr import Line
 from screenbridge.ollama import OllamaError
 from screenbridge.targets.miscrits import guard
 from screenbridge.targets.miscrits import screen as S
+from screenbridge.targets.miscrits import team as T
 from screenbridge.targets.miscrits.agent import Agent, Config
 from screenbridge.targets.miscrits.runlog import RunLog
 from screenbridge.targets.miscrits.state import State
@@ -341,10 +342,10 @@ def test_levels_are_kept_only_when_the_reading_is_sure():
     agent, _ = make_agent(["level_up"], model="none", state=state)
     agent.run()
     assert state.level("Stalkra") == 2 and agent.mem.levels == ["Stalkra 2"]
-    state.saw("Stalkra", level=40)  # 2 can't follow 40: a misread
+    state.saw("Stalkra", level=30)  # 2 can't follow 30: a misread
     agent, _ = make_agent(["level_up"], model="none", state=state)
     agent.run()
-    assert state.level("Stalkra") == 40
+    assert state.level("Stalkra") == 30
 
 
 def test_notifications_on_start_capture_battles_and_stop(tmp_path):
@@ -852,22 +853,107 @@ def test_the_chance_is_only_a_rating_at_full_hp():
     assert agent.mem.prize is None and state.chances == {}
 
 
-def test_best_fills_free_slots_with_dual_types_then_ratings():
-    state = State(collection_read="2026-12-14T15:00:00+00:00")
-    for name, level, rating in (
-        ("Afterburn", 35, "B+"), ("Dark Subterhuge", 35, "S+"), ("Dark Kinkoon", 12, "S"), ("Nessy", 7, "S+"),
-        ("Flameling", 7, "S"), ("Huffenpuff", 10, "S"), ("Hydroseal", 8, "C"), ("Defilio", 5, None),
-        ("Dark Kang", 26, "A+"), ("Dark Flamaroo", 18, "A+"),
-    ):  # fmt: skip
-        state.saw(name, level)
-        state.rated(name, rating)
-    agent, _ = make_agent([], model="none", state=state, best=True)
-    keep = agent._keep()
-    assert [k for k in keep if k in state.owned] == ["Defilio", "Nessy", "Huffenpuff"]  # no Dark Kinkoon
-    agent, _ = make_agent([], model="none", state=state, best=True, keep=("Dark Kang", "Nessy"))
-    assert [k for k in agent._keep() if k in state.owned] == ["Dark Kang", "Nessy", "Defilio"]
-    agent, _ = make_agent([], model="none", state=state, keep=("Dark Kang",))
-    assert "Defilio" not in agent._keep()
+def card(name, level, rating=None):
+    return T.Card(name, level, 0, 0, maxed=level == 35, rating=rating)
+
+
+def test_best_takes_kept_names_then_dual_types_then_ratings_from_the_cards():
+    bench = [
+        card("Edison Ray", 35, "S+"), card("Hoggus", 27, "S"), card("Dark Kinkoon", 12, "S"), card("Vit", 10, "A"),
+        card("Nessy", 7, "S+"), card("Hydroseal", 8, "C"), card("Kiloray", 1, "S+"),
+    ]  # fmt: skip
+    taken = ["Kiloray", "Dark Quirk"]
+    assert T.best_card(bench, taken).name == "Vit"
+    assert T.best_card(bench, taken, ("Opigum",)).name == "Hoggus"  # asked for by its first form
+    assert T.best_card(bench, [*taken, "Defilio"]).name == "Nessy"
+    assert T.best_card([c for c in bench if c.name in ("Edison Ray", "Hydroseal", "Kiloray")], taken) is None
+
+
+def test_maxed_miscrits_and_second_copies_free_their_slots():
+    team = [card("Afterburn", 35), card("Edison Ray", 32), card("Dark Kang Fu", 35), card("Vit", 10)]
+    assert T.free_slots(team, ["Kiloray"]) == [1, 2]
+    assert T.free_slots(team, []) == [2]
+
+
+def test_an_evolved_team_member_is_recognised_by_its_slot():
+    agent, _ = make_agent([], model="none", best=True)
+    agent.mem.team_names = ["Afterburn", "Oldform", "Nessy", "Hoggus"]
+    agent.on_level_up(Screen("level_up", [Line("Oldform has Evolved!", 570, 180, 212, 22)], 1356, 848), None)
+    agent._note_evolved([card(n, 10) for n in ("Afterburn", "Newform", "Nessy", "Hoggus")])
+    assert agent.state.evolved == {"Oldform": "Newform"} and agent._line("Newform") == "Oldform"
+
+
+def best_visits(agent, pages, team, steps=40):
+    """Play My Miscrits with a made-up bench until the agent is content; the team it leaves."""
+    at = 0
+    agent.mem.team_hands = False
+    for _ in range(steps):
+        agent.entry, lines = {}, [Line("capture more", 0, 0, 9, 9)] if at == len(pages) - 1 else []
+        screen = Screen("team_panel", lines, 1356, 848)
+        if agent.mem.team_dropped:
+            agent._team_done()
+            at = 0
+        else:
+            agent._best_team(screen, team, pages[at])
+        did = agent.entry.get("action", "")
+        if "next bench" in did:
+            at += 1
+        elif "close" in did:
+            at = 0
+            if not agent.mem.rotate_check:
+                return [c.name for c in team]
+        elif " in for " in did:
+            new = next(c for c in pages[at] if did.startswith(f"drag {c.name} "))
+            slot = next(i for i, c in enumerate(team) if f"in for {c.name} " in did and i)
+            page = pages[at]
+            page[page.index(new)], team[slot] = team[slot], new
+    raise AssertionError("never settled")
+
+
+def test_the_morning_of_the_16th_fills_all_three_wasted_slots():
+    state = State()
+    state.saw("Edison Ray", 35)
+    state.saw("Defilio", 9)  # evolved away: a name that must not hold a slot
+    agent, _ = make_agent([], model="none", state=state, best=True, keep=("Defilio", "Opigum"))
+    team = [card("Afterburn", 35), card("Edison Ray", 32), card("Dark Kang Fu", 35), card("Blighted Bloomane", 35)]
+    state.saw("Dark Kang Fu", 35)
+    pages = [
+        [card("Edison Ray", 35, "S+"), card("Hoggus", 27, "S"), card("Vit", 10, "A")],
+        [card("Nessy", 7, "S+"), card("Mech", 7, "A")], [card("Kiloray", 1, "A"), card("Statikat", 1, "S")],
+    ]  # fmt: skip
+    assert best_visits(agent, pages, team) == ["Afterburn", "Vit", "Hoggus", "Nessy"]
+    assert len(agent.mem.swaps) == 3
+
+
+def test_a_kept_name_takes_the_slot_of_one_nobody_asked_for():
+    agent, _ = make_agent([], model="none", best=True, keep=("Corrasaur", "Cryptile", "Simbel"))
+    team = [card("Afterburn", 35), card("Corrasaur", 25), card("Squibee", 6), card("Zeusicus", 35)]
+    pages = [[card("Edison Ray", 32, "S+"), card("Cryptile", 27), card("Simbel", 13, "S+")], [card("Flue", 6, "S")]]
+    assert sorted(best_visits(agent, pages, team)) == ["Afterburn", "Corrasaur", "Cryptile", "Simbel"]
+    assert agent.mem.swaps and all("Edison" not in s for s in agent.mem.swaps)
+
+
+def test_the_further_trained_copy_takes_over_at_the_start_of_a_run():
+    agent, _ = make_agent([], model="none", best=True)
+    team = [card("Afterburn", 35), card("Corrasaur", 25, "A"), card("Kiloray", 1, "S+"), card("Electroflyte", 12, "A")]
+    pages = [[card("Luminaire", 27, "S+")], [card("Flue", 6, "S")]]
+    team[3] = card("Nessy", 7, "S+")
+    assert best_visits(agent, pages, team) == ["Afterburn", "Corrasaur", "Luminaire", "Nessy"]
+
+
+def test_my_miscrits_is_reopened_after_somebody_used_the_mouse():
+    agent, _ = make_agent([], model="none", best=True)
+    agent.mem.team_hands, agent.entry = True, {}
+    team = [card("Afterburn", 35), card("Poggle", 35), card("Zeusicus", 35), card("Vit", 10)]
+    agent._best_team(Screen("team_panel", [], 1356, 848), team, [card("Squibee", 6, "S")])
+    assert "close" in agent.entry["action"] and agent.mem.rotate_check and not agent.mem.swaps
+
+
+def test_an_impossible_level_is_not_remembered():
+    state = State()
+    state.saw("Corrasaur", 25)
+    state.saw("Corrasaur", 125)
+    assert state.level("Corrasaur") == 25
 
 
 def test_an_evolution_the_table_lacks_is_learned_from_the_level_up_card():
@@ -895,3 +981,23 @@ def test_unread_hp_is_looked_at_again_before_the_free_capture_is_spent():
     assert not agent._hp_unread({**b, "enemy_hp": (70, 115)})
     agent.mem.capture_used = True
     assert not agent._hp_unread(b)
+
+
+def test_a_dialogue_on_the_map_is_left():
+    """The Cave Guard's, as read on 2026-12-16: it stops all walking until it's closed."""
+    ask, leave = Line("Can I go inside?", 743, 366, 108, 17, 1.0), Line("Leave", 743, 389, 44, 16, 1.0)
+    agent, bridge = make_agent([[*load_screen("overworld")[0], ask, leave]], model="none")
+    agent.mem.search = (927, 159, 100.0)
+    agent.run()
+    assert bridge.clicks == [tuple(round(v) for v in leave.center)]
+    assert agent.mem.search is None
+
+
+def test_a_spot_under_the_panel_is_not_a_refusal_once_the_keys_go_through(monkeypatch):
+    agent, bridge = make_agent(["overworld"], model="none")
+    agent.mem.train_check = False
+    monkeypatch.setattr(agent, "_spots", lambda png, player: [(73, 750)])
+    monkeypatch.setattr(bridge, "move", lambda x, y: (_ for _ in ()).throw(BridgeError("the topmost app is Python")))
+    agent.run()
+    assert agent.entry["action"].startswith("explore")
+    assert agent.mem.refused == 0

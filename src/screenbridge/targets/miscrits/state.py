@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .screen import MAX_LEVEL_TEXT
-from .team import BEST_FIRST, later_forms, named
+from .team import LEVEL_CAP, BEST_FIRST, later_forms, named
 
 DEFAULT_PATH = Path.home() / ".screenbridge" / "miscrits.json"
 DAMAGE_KEEP = 10
@@ -110,7 +110,7 @@ class State:
     def saw(self, name: str, level: int | None = None, team: bool | None = None) -> None:
         entry = self.owned.setdefault(name, {})
         entry["seen"] = _now()
-        if level is not None:
+        if level is not None and level <= LEVEL_CAP:  # a "125" was a 25: it made Corrasaur look maxed
             entry["level"] = level
         if team is not None:
             entry["team"] = team
